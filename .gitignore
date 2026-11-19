@@ -3,3 +3,5 @@
 .test-work/
 sample-vault/.note-lab/
 artifacts/
+target/
+build/
