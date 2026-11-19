@@ -1,0 +1,5 @@
+.cargo/target/
+.tools/
+.test-work/
+sample-vault/.note-lab/
+artifacts/
