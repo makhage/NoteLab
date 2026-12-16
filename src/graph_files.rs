@@ -238,7 +238,7 @@ mod tests {
                 .map(|c| {
                     (
                         c.target_text.clone(),
-                        c.resolution.clone(),
+                        c.resolution.to_string(),
                         c.target_file.clone(),
                     )
                 })

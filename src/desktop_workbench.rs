@@ -860,7 +860,7 @@ impl NoteLabApp {
                     self.snapshot
                         .as_ref()
                         .and_then(|s| s.note(id).ok())
-                        .map(|n| n.text.clone())
+                        .map(|n| n.text.to_string())
                 })?;
                 let first = super::reader::heading_anchors(&super::reader::read_blocks(&text))
                     .ok()?

@@ -442,7 +442,7 @@ impl Vault {
         // Both lists are sorted by path: walk them together.
         let mut old = old.into_iter().peekable();
         let mut notes: Vec<Option<Note>> = Vec::with_capacity(known.len());
-        let mut pending: Vec<(usize, String)> = Vec::new();
+        let mut pending: Vec<(usize, crate::graph::Text)> = Vec::new();
         for (i, (k, id)) in known.iter().zip(ids).enumerate() {
             while old.next_if(|n| n.path < k.path).is_some() {}
             let prior = old
@@ -455,7 +455,11 @@ impl Vault {
                 }
                 prior => prior,
             };
-            let text = match texts.remove(&i).or_else(|| prior.map(|n| n.text)) {
+            let text = match texts
+                .remove(&i)
+                .map(crate::graph::Text::from)
+                .or_else(|| prior.map(|n| n.text))
+            {
                 Some(text) => text,
                 None => {
                     // Defensive: the cache always holds these texts.
@@ -465,7 +469,7 @@ impl Vault {
                             "The notebook changed while it was read; try again".into(),
                         ));
                     }
-                    text
+                    text.into()
                 }
             };
             notes.push(None);
@@ -473,7 +477,7 @@ impl Vault {
         }
         stats.notes_parsed = pending.len();
         let parsed = in_parallel(&pending, |(i, text)| {
-            Note::new(ids[*i].clone(), known[*i].path.clone(), text.clone())
+            Note::from_text(ids[*i].clone(), known[*i].path.clone(), text.clone())
         });
         for ((i, _), note) in pending.iter().zip(parsed) {
             notes[*i] = Some(note);

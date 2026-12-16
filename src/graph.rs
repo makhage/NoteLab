@@ -13,6 +13,169 @@ pub mod navigation;
 pub mod files;
 pub use files::FileLink;
 
+/// Memory slice: a read-only view of a range of one shared note text. A note's
+/// text and all its passages share one allocation instead of each holding a
+/// copy. It reads and serializes exactly like the `str` it covers.
+#[derive(Clone)]
+pub struct Text {
+    src: std::sync::Arc<String>,
+    start: usize,
+    end: usize,
+}
+impl Text {
+    pub fn as_str(&self) -> &str {
+        self
+    }
+    /// The sub-range `start..end` (byte offsets on char boundaries of `self`).
+    pub(crate) fn slice(&self, start: usize, end: usize) -> Text {
+        assert!(self.is_char_boundary(start) && self.is_char_boundary(end) && start <= end);
+        Text {
+            src: self.src.clone(),
+            start: self.start + start,
+            end: self.start + end,
+        }
+    }
+}
+impl std::ops::Deref for Text {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.src[self.start..self.end]
+    }
+}
+impl From<String> for Text {
+    fn from(mut s: String) -> Self {
+        s.shrink_to_fit();
+        let end = s.len();
+        Text {
+            src: std::sync::Arc::new(s),
+            start: 0,
+            end,
+        }
+    }
+}
+impl From<&str> for Text {
+    fn from(s: &str) -> Self {
+        Text::from(s.to_owned())
+    }
+}
+impl Default for Text {
+    fn default() -> Self {
+        Text::from(String::new())
+    }
+}
+impl std::fmt::Debug for Text {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&**self, f)
+    }
+}
+impl std::fmt::Display for Text {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&**self, f)
+    }
+}
+impl Serialize for Text {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.serialize_str(self)
+    }
+}
+impl AsRef<str> for Text {
+    fn as_ref(&self) -> &str {
+        self
+    }
+}
+impl std::borrow::Borrow<str> for Text {
+    fn borrow(&self) -> &str {
+        self
+    }
+}
+impl PartialEq for Text {
+    fn eq(&self, other: &Text) -> bool {
+        **self == **other
+    }
+}
+impl Eq for Text {}
+impl PartialEq<str> for Text {
+    fn eq(&self, other: &str) -> bool {
+        **self == *other
+    }
+}
+impl PartialEq<&str> for Text {
+    fn eq(&self, other: &&str) -> bool {
+        **self == **other
+    }
+}
+impl PartialEq<String> for Text {
+    fn eq(&self, other: &String) -> bool {
+        **self == **other
+    }
+}
+impl PartialEq<Text> for String {
+    fn eq(&self, other: &Text) -> bool {
+        **self == **other
+    }
+}
+impl PartialEq<Text> for &str {
+    fn eq(&self, other: &Text) -> bool {
+        **self == **other
+    }
+}
+impl PartialEq<Text> for str {
+    fn eq(&self, other: &Text) -> bool {
+        *self == **other
+    }
+}
+
+/// Memory slice: one of a few fixed words (a link's resolution, relation or
+/// provenance), kept as a static string instead of a heap copy per link.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Word(pub(crate) &'static str);
+impl Word {
+    pub fn as_str(&self) -> &str {
+        self.0
+    }
+}
+impl std::ops::Deref for Word {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.0
+    }
+}
+impl std::fmt::Debug for Word {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(self.0, f)
+    }
+}
+impl std::fmt::Display for Word {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self.0, f)
+    }
+}
+impl Serialize for Word {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.serialize_str(self.0)
+    }
+}
+impl PartialEq<str> for Word {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == other
+    }
+}
+impl PartialEq<&str> for Word {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+impl PartialEq<String> for Word {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == other.as_str()
+    }
+}
+impl From<Word> for String {
+    fn from(t: Word) -> String {
+        t.0.to_owned()
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Block {
     pub id: String,
@@ -20,7 +183,7 @@ pub struct Block {
     pub byte_end: usize,
     pub line_start: usize,
     pub line_end: usize,
-    pub text: String,
+    pub text: Text,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Note {
@@ -28,7 +191,7 @@ pub struct Note {
     pub path: String,
     pub title: String,
     pub revision: String,
-    pub text: String,
+    pub text: Text,
     pub blocks: Vec<Block>,
     /// Exact heading slices used only when the enclosing passage cannot fit.
     /// Main passages stay non-overlapping; explicit fetch accepts either ID.
@@ -56,6 +219,10 @@ pub(crate) fn body_start(text: &str) -> usize {
 
 impl Note {
     pub(crate) fn new(id: String, path: String, text: String) -> Self {
+        Self::from_text(id, path, Text::from(text))
+    }
+    /// Like `new`, sharing an existing text allocation instead of copying it.
+    pub(crate) fn from_text(id: String, path: String, text: Text) -> Self {
         let mut title = String::new();
         let mut heading = false;
         let body = body_start(&text);
@@ -101,7 +268,8 @@ impl Note {
             let count = occurrences.entry(format!("{kind}{digest}")).or_default();
             *count += 1;
             // Content-addressed passage identity. Citation also carries note revision and offsets.
-            let block_id = format!("{id}:{kind}{}:{}", &digest[..24], count);
+            let mut block_id = format!("{id}:{kind}{}:{}", &digest[..24], count);
+            block_id.shrink_to_fit();
             Block {
                 id: block_id,
                 byte_start: start,
@@ -110,15 +278,16 @@ impl Note {
                 line_end: newlines
                     .partition_point(|i| *i < text[..end].trim_end_matches('\n').len())
                     + 1,
-                text: slice.to_owned(),
+                text: text.slice(start, end),
             }
         };
-        let blocks: Vec<_> = spans(&text, &headings)
+        let mut blocks: Vec<_> = spans(&text, &headings)
             .into_iter()
             .filter(|(start, end)| !text[*start..*end].trim().is_empty())
             .map(|(start, end)| make_block(start, end, ""))
             .collect();
-        let heading_fragments = headings
+        blocks.shrink_to_fit();
+        let mut heading_fragments: Vec<HeadingFragment> = headings
             .into_iter()
             .filter_map(|span| {
                 let parent = blocks
@@ -141,6 +310,7 @@ impl Note {
                 })
             })
             .collect();
+        heading_fragments.shrink_to_fit();
         Self {
             id,
             path,
@@ -230,13 +400,13 @@ pub struct Connection {
     pub candidates: Vec<String>,
     pub candidate_count: usize,
     /// resolved, ambiguous, missing, or invalid. A resolved note does not validate its fragment.
-    pub resolution: String,
-    pub relation: String,
-    pub provenance: String,
+    pub resolution: Word,
+    pub relation: Word,
+    pub provenance: Word,
     pub byte_start: usize,
     pub byte_end: usize,
     pub line: usize,
-    pub excerpt: String,
+    pub excerpt: Text,
     /// A notebook file that is not a note (a picture, a PDF), when the link
     /// names no note but names that file. The resolution is unchanged
     /// (`missing`); this field is absent for every other link.
@@ -292,6 +462,12 @@ impl Snapshot {
             if let Some(target) = &connection.target_id {
                 incoming_connections[note_positions[target]].push(i);
             }
+        }
+        for list in outgoing_connections
+            .iter_mut()
+            .chain(&mut incoming_connections)
+        {
+            list.shrink_to_fit();
         }
         let mut outgoing_files = vec![Vec::new(); notes.len()];
         for (i, link) in file_links.iter().enumerate() {
@@ -591,11 +767,14 @@ fn build_connections(notes: &[Note], files: &files::FileNames) -> (Vec<Connectio
                 .map(|b| b.id.clone());
             let line_start = line_starts[line - 1];
             let line_end = line_starts.get(line).copied().unwrap_or(note.text.len());
-            let excerpt = note.text[line_start..line_end]
-                .trim_end()
-                .chars()
-                .take(240)
-                .collect();
+            // Memory slice: the excerpt is a prefix of the source line, so it
+            // shares the note's text instead of copying it.
+            let line_text = note.text[line_start..line_end].trim_end();
+            let excerpt_len = line_text
+                .char_indices()
+                .nth(240)
+                .map_or(line_text.len(), |(i, _)| i);
+            let excerpt = note.text.slice(line_start, line_start + excerpt_len);
             let candidate_count = candidates.len();
             connections.push(Connection {
                 id: revision(&format!(
@@ -612,15 +791,19 @@ fn build_connections(notes: &[Note], files: &files::FileNames) -> (Vec<Connectio
                 },
                 target_text: dest,
                 fragment,
-                candidates: candidates.into_iter().take(20).collect(),
-                candidate_count,
-                resolution: resolution.into(),
-                relation: "references".into(),
-                provenance: if wiki {
-                    "explicit_wikilink".into()
-                } else {
-                    "explicit_markdown_link".into()
+                candidates: {
+                    let mut kept: Vec<String> = candidates.into_iter().take(20).collect();
+                    kept.shrink_to_fit();
+                    kept
                 },
+                candidate_count,
+                resolution: Word(resolution),
+                relation: Word("references"),
+                provenance: Word(if wiki {
+                    "explicit_wikilink"
+                } else {
+                    "explicit_markdown_link"
+                }),
                 byte_start: span.start,
                 byte_end: span.end,
                 line,
@@ -636,5 +819,7 @@ fn build_connections(notes: &[Note], files: &files::FileNames) -> (Vec<Connectio
         connections.extend(c);
         file_links.extend(f);
     }
+    connections.shrink_to_fit();
+    file_links.shrink_to_fit();
     (connections, file_links)
 }

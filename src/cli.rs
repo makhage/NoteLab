@@ -418,7 +418,7 @@ fn reading(command: &str, a: &Args, s: &Snapshot) -> Res<(String, Value)> {
             let n = &s.notes[note_index(s, a.word(0, "a note")?)?];
             let mut value = summary(n);
             value["text"] = json!(n.text);
-            Ok((n.text.clone(), value))
+            Ok((n.text.to_string(), value))
         }
         "search" => {
             let source = a.words.join(" ");

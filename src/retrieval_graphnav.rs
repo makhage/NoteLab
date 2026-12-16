@@ -661,8 +661,9 @@ impl<'a> Scorer<'a> {
                 let idf = (1.0 + (entries - df + 0.5) / (df + 0.5)).ln();
                 posting
                     .iter()
-                    .filter(|(e, _)| search.entries[*e].heading_parent.is_none())
+                    .filter(|(e, _)| search.entries[*e as usize].heading_parent.is_none())
                     .map(|&(e, tf)| {
+                        let e = e as usize;
                         let tf = tf as f64;
                         let length = search.lengths[e] as f64;
                         let x = idf * tf * 2.2
@@ -876,7 +877,7 @@ impl Snapshot {
             evidence.push(Evidence {
                 citation: Citation::new(note, block),
                 granularity: "passage".into(),
-                text: block.text.clone(),
+                text: block.text.to_string(),
                 score: pick.score,
                 lexical_score: if max_score > 0.0 {
                     raw[e] / max_score

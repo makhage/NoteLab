@@ -254,8 +254,8 @@ impl Snapshot {
                         byte_start: edge.byte_start,
                         byte_end: edge.byte_end,
                         line: edge.line,
-                        relation: edge.relation.clone(),
-                        provenance: edge.provenance.clone(),
+                        relation: edge.relation.to_string(),
+                        provenance: edge.provenance.to_string(),
                         target_fragment: edge.fragment.clone(),
                     }
                 })

@@ -164,7 +164,7 @@ pub fn link_mention(
     } else {
         format!("[[{name}|{words}]]")
     };
-    let mut text = source.text.clone();
+    let mut text = source.text.to_string();
     text.replace_range(range.clone(), &link);
     // The new text must link to the target from exactly that place.
     let check = Snapshot::new(
@@ -172,12 +172,12 @@ pub fn link_mention(
             .notes
             .iter()
             .map(|n| {
-                let body = if n.id == source.id {
-                    text.clone()
+                let body: crate::graph::Text = if n.id == source.id {
+                    text.clone().into()
                 } else {
                     n.text.clone()
                 };
-                crate::graph::Note::new(n.id.clone(), n.path.clone(), body)
+                crate::graph::Note::from_text(n.id.clone(), n.path.clone(), body)
             })
             .collect(),
     );

@@ -167,7 +167,7 @@ fn fix_with(
         let Ok(note) = after.note(source_id) else {
             continue;
         };
-        let mut text = note.text.clone();
+        let mut text = note.text.to_string();
         let mut count = 0;
         links.sort_by(|a, b| b.0.start.cmp(&a.0.start));
         for (mut span, target, wiki, kind) in links {
@@ -317,7 +317,7 @@ mod tests {
                     .rewrites
                     .iter()
                     .find(|r| r.source_id == n.id)
-                    .map_or(n.text.clone(), |r| r.text.clone());
+                    .map_or(n.text.to_string(), |r| r.text.clone());
                 Note::new(n.id.clone(), n.path.clone(), text)
             })
             .collect();

@@ -148,7 +148,7 @@ fn reference(
                 "passage"
             }
             .into(),
-            text: b.text.clone(),
+            text: b.text.to_string(),
             score,
             lexical_score: normalized[i],
             graph_hops: depth,

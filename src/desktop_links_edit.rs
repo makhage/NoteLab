@@ -81,7 +81,7 @@ pub(in crate::desktop) fn heading_edits(
     if text.get(title.clone()).is_none() {
         return Err("The heading moved; close this and try again".into());
     }
-    let mut renamed = text.clone();
+    let mut renamed = text.to_string();
     renamed.replace_range(title.clone(), new_title);
     let old_blocks = reader::read_blocks(text);
     let new_blocks = reader::read_blocks(&renamed);

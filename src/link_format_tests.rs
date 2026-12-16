@@ -35,7 +35,7 @@ fn reaches(s: &Snapshot, from: &str, written: &str, to: &str) {
             let text = if n.id == from {
                 written.to_owned()
             } else {
-                n.text.clone()
+                n.text.to_string()
             };
             Note::new(n.id.clone(), n.path.clone(), text)
         })
@@ -289,7 +289,7 @@ fn markdown_links_by_file_name_or_root_path_now_resolve() {
         .neighbors("src", false)
         .unwrap()
         .into_iter()
-        .map(|c| (c.resolution.clone(), c.target_id.clone()))
+        .map(|c| (c.resolution.to_string(), c.target_id.clone()))
         .collect();
     assert_eq!(
         out,

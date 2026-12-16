@@ -251,7 +251,7 @@ impl ResearchSession {
                 evidence.push(ResearchEvidence {
                     citation: Citation::new(n, b),
                     granularity: "passage".into(),
-                    text: b.text.clone(),
+                    text: b.text.to_string(),
                     community_id: Some(community.id.clone()),
                 });
             }

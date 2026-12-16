@@ -811,6 +811,7 @@ impl<'a> Query<'a> {
             let df = posting.len() as f64;
             let w = (1.0 + (entries - df + 0.5) / (df + 0.5)).ln();
             for &(e, tf) in posting {
+                let e = e as usize;
                 if search.entries[e].heading_parent.is_some() {
                     continue;
                 }

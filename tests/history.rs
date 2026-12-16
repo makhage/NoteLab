@@ -146,7 +146,7 @@ fn history_symlinks_and_a_replaced_notebook_are_never_followed() {
     let path = copy_path(&vault, &original);
     fs::remove_file(&path).unwrap();
     let outside = dir.path().join("external");
-    fs::write(&outside, &original.text).unwrap();
+    fs::write(&outside, original.text.as_bytes()).unwrap();
     symlink(&outside, &path).unwrap();
     assert!(vault.history_versions(&original.id).is_err());
     assert!(vault

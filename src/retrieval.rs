@@ -96,11 +96,13 @@ impl Entry {
         }
     }
 }
+/// Notes tokenized per merge step when building the index.
+const TOKENIZE_CHUNK: usize = 2048;
 pub(crate) struct SearchIndex {
     entries: Vec<Entry>,
     /// Term → (entry, count), entries ascending. MCP speed slice: hashed;
     /// it is only looked up.
-    postings: HashMap<String, Vec<(usize, usize)>>,
+    postings: HashMap<String, Vec<(u32, u32)>>,
     lengths: Vec<usize>,
     average_length: f64,
     /// MCP speed slice: each entry's cost in context words (its note's title
@@ -121,7 +123,7 @@ impl SearchIndex {
             counts: Vec<(String, usize)>,
             words: usize,
         }
-        let tokenized = crate::parallel::map(notes, |n| {
+        let tokenize = |n: &Note| {
             let title_words = n.title.split_whitespace().count();
             let passages = n.blocks.iter().enumerate().map(|(i, b)| (i, b, None));
             let headings = n
@@ -149,30 +151,48 @@ impl SearchIndex {
                     }
                 })
                 .collect::<Vec<_>>()
-        });
+        };
         let mut entries = Vec::new();
-        let mut postings: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
+        let mut postings: HashMap<String, Vec<(u32, u32)>> = HashMap::new();
         let mut lengths = Vec::new();
         let mut words = Vec::new();
         let mut note_entries = Vec::with_capacity(notes.len());
-        for (ni, note) in tokenized.into_iter().enumerate() {
-            let first = entries.len();
-            for t in note {
-                let i = entries.len();
-                lengths.push(t.counts.iter().map(|(_, c)| c).sum::<usize>());
-                for (term, count) in t.counts {
-                    postings.entry(term).or_default().push((i, count));
+        // Memory slice: notes are tokenized and merged a chunk at a time, so
+        // the per-passage term lists of the whole notebook never exist at
+        // once. Entries are still merged in note order.
+        let mut ni = 0;
+        for chunk in notes.chunks(TOKENIZE_CHUNK) {
+            for note in crate::parallel::map(chunk, &tokenize) {
+                let first = entries.len();
+                for t in note {
+                    let i = entries.len();
+                    lengths.push(t.counts.iter().map(|(_, c)| c).sum::<usize>());
+                    for (term, count) in t.counts {
+                        postings
+                            .entry(term)
+                            .or_default()
+                            .push((i as u32, count as u32));
+                    }
+                    words.push(t.words);
+                    // MCP speed slice: an entry's terms are read from the postings.
+                    entries.push(Entry {
+                        note: ni,
+                        block: t.block,
+                        heading_parent: t.heading_parent,
+                    });
                 }
-                words.push(t.words);
-                // MCP speed slice: an entry's terms are read from the postings.
-                entries.push(Entry {
-                    note: ni,
-                    block: t.block,
-                    heading_parent: t.heading_parent,
-                });
+                note_entries.push(first..entries.len());
+                ni += 1;
             }
-            note_entries.push(first..entries.len());
         }
+        // Memory slice: postings grow by doubling; give back the slack.
+        for list in postings.values_mut() {
+            list.shrink_to_fit();
+        }
+        postings.shrink_to_fit();
+        entries.shrink_to_fit();
+        lengths.shrink_to_fit();
+        words.shrink_to_fit();
         let average_length =
             (lengths.iter().sum::<usize>() as f64 / entries.len().max(1) as f64).max(1.0);
         Self {
@@ -192,10 +212,9 @@ impl SearchIndex {
                 let df = posting.len() as f64;
                 let idf = (1.0 + (n - df + 0.5) / (df + 0.5)).ln();
                 for (i, tf) in posting {
-                    let tf = *tf as f64;
-                    scores[*i] += idf * tf * 2.2
-                        / (tf
-                            + 1.2 * (0.25 + 0.75 * self.lengths[*i] as f64 / self.average_length));
+                    let (i, tf) = (*i as usize, *tf as f64);
+                    scores[i] += idf * tf * 2.2
+                        / (tf + 1.2 * (0.25 + 0.75 * self.lengths[i] as f64 / self.average_length));
                 }
             }
         }
@@ -382,7 +401,7 @@ impl Snapshot {
         for (a, term) in ordered.iter().enumerate() {
             if let Some(posting) = self.index.postings.get(*term) {
                 for &(i, _) in posting {
-                    masks[i * width + a / 64] |= 1 << (a % 64);
+                    masks[i as usize * width + a / 64] |= 1 << (a % 64);
                 }
             }
         }
@@ -517,7 +536,7 @@ impl Snapshot {
                     "passage"
                 }
                 .into(),
-                text: b.text.clone(),
+                text: b.text.to_string(),
                 score,
                 lexical_score: normalized[i],
                 graph_hops: depth,

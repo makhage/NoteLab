@@ -74,7 +74,7 @@ fn request(dir: &Path, note: &str, settings: Settings) -> Request {
             .into_owned(),
         note_id: n.id.clone(),
         note_path: n.path.clone(),
-        text: n.text.clone(),
+        text: n.text.to_string(),
         snapshot: Some(Arc::new(snapshot)),
         open_texts: BTreeMap::new(),
         root: Some(vault.root().to_path_buf()),

@@ -730,7 +730,7 @@ pub fn plan_file_moves(
             continue;
         }
         edits.sort_by(|a, b| b.0.start.cmp(&a.0.start));
-        let mut text = note.text.clone();
+        let mut text = note.text.to_string();
         let mut count = 0;
         let mut last = usize::MAX;
         for (span, new) in edits {

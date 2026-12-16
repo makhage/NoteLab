@@ -60,7 +60,7 @@ pub fn edit_plan(snapshot: &Snapshot, edits: Vec<LinkEdit>) -> Option<RewritePla
     for (id, mut edits) in by_note {
         let note = snapshot.note(&id).ok()?;
         edits.sort_by(|a, b| b.range.start.cmp(&a.range.start));
-        let mut text = note.text.clone();
+        let mut text = note.text.to_string();
         let mut floor = usize::MAX;
         let mut links = 0;
         for e in edits {

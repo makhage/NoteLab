@@ -49,9 +49,9 @@ impl EditBuffer {
             note_id: note.id.clone(),
             path: note.path.clone(),
             title: note.title.clone(),
-            text: note.text.clone(),
+            text: note.text.to_string(),
             base_revision: note.revision.clone(),
-            base_text: note.text.clone(),
+            base_text: note.text.to_string(),
             conflict: false,
             error: None,
         }
@@ -61,7 +61,7 @@ impl EditBuffer {
     }
     pub fn saved(&mut self, note: &Note) {
         // Never replace text here: it may contain typing newer than the submitted save.
-        self.base_text = note.text.clone();
+        self.base_text = note.text.to_string();
         self.base_revision = note.revision.clone();
         self.path = note.path.clone();
         self.title = note.title.clone();

@@ -804,7 +804,7 @@ impl Vault {
                     } else {
                         n.path.clone()
                     };
-                    Note::new(n.id.clone(), path, n.text.clone())
+                    Note::from_text(n.id.clone(), path, n.text.clone())
                 })
                 .collect(),
         );
@@ -1031,12 +1031,12 @@ impl Vault {
                 .iter()
                 .filter(|n| n.id != from.id)
                 .map(|n| {
-                    let text = if n.id == into.id {
-                        merged.clone()
+                    let text: crate::graph::Text = if n.id == into.id {
+                        merged.clone().into()
                     } else {
                         n.text.clone()
                     };
-                    Note::new(n.id.clone(), n.path.clone(), text)
+                    Note::from_text(n.id.clone(), n.path.clone(), text)
                 })
                 .collect(),
         );

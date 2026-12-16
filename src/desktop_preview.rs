@@ -324,7 +324,7 @@ impl NoteLabApp {
         let text = self
             .buffers
             .get(&note.id)
-            .map_or(note.text.clone(), |b| b.text.clone());
+            .map_or(note.text.to_string(), |b| b.text.to_string());
         let section = embed_section(&text, fragment.as_deref());
         // Render slice: where the section starts, for its task boxes.
         let base = (section.as_ptr() as usize)
