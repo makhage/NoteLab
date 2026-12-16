@@ -320,6 +320,18 @@ impl Snapshot {
         }
         Ok(query_terms(query))
     }
+    /// Query terms (after stop words) with the number of indexed passages that contain each.
+    /// Read-only helper for the agent profile's completeness footer.
+    pub(crate) fn query_term_counts(&self, query: &str) -> Result<Vec<(String, usize)>> {
+        Ok(self
+            .query(query)?
+            .into_iter()
+            .map(|t| {
+                let n = self.index.postings.get(&t).map_or(0, Vec::len);
+                (t, n)
+            })
+            .collect())
+    }
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
         if !(1..=100).contains(&limit) {
             return Err(Error::Invalid("Search limit must be 1–100".into()));

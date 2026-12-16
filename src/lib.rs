@@ -2,6 +2,7 @@
 // Bases (`.base` saved views: YAML subset, filters, formulas) — depth slice.
 pub mod bases;
 // Links slice: `^block` names and how new links are written.
+pub mod agent_text;
 pub mod block_refs;
 pub mod bookmarks;
 pub mod canvas;
