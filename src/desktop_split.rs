@@ -87,12 +87,10 @@ impl NoteLabApp {
             });
         };
         let mut action = None;
+        // The buttons first, then the title and path in the room left, so
+        // a long title is shortened instead of running under them.
+        let fill = egui::Layout::left_to_right(egui::Align::Center);
         ui.horizontal(|ui| {
-            ui.add(
-                egui::Label::new(RichText::new(&note.title).size(14.0).strong().color(ink()))
-                    .truncate(),
-            )
-            .on_hover_text(&note.path);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if chrome::icon_button(ui, chrome::Icon::Close, "Close the split").clicked() {
                     action = Some(None);
@@ -108,12 +106,18 @@ impl NoteLabApp {
                 {
                     action = Some(Some(note.id.clone()));
                 }
+                ui.with_layout(fill, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&note.title).size(14.0).strong().color(ink()),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(&note.path);
+                });
             });
         });
         ui.horizontal(|ui| {
-            ui.add(
-                egui::Label::new(RichText::new(&note.path).size(11.5).color(muted())).truncate(),
-            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let mut write = writing;
                 if chrome::segmented(ui, &mut write, &[(false, "Read"), (true, "Write")]).is_some()
@@ -130,6 +134,12 @@ impl NoteLabApp {
                         },
                     );
                 }
+                ui.with_layout(fill, |ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(&note.path).size(11.5).color(muted()))
+                            .truncate(),
+                    );
+                });
             });
         });
         ui.add_space(6.0);

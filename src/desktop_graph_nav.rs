@@ -239,6 +239,8 @@ pub(super) struct Nav {
     #[allow(clippy::type_complexity)]
     pub link_text: Option<((u64, usize, usize), Option<Arc<(String, String)>>)>,
     pub path_from: Option<String>,
+    /// While picking: the note last clicked that no path reaches.
+    pub path_miss: Option<String>,
     pub path: Option<(u64, Arc<Vec<usize>>)>,
     /// The find field, and the widget that had the keyboard last frame
     /// (an Escape that leaves a text field does not also unlock).

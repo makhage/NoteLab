@@ -769,3 +769,131 @@ fn always_label_keeps_a_quiet_note_labelled_at_every_zoom() {
     }
     assert!(!s.app.graph_canvas.label_painted(quiet));
 }
+
+#[test]
+fn a_path_to_a_note_nothing_joins_says_so_and_keeps_picking() {
+    // The atlas, plus two notes linked only to each other: no path joins
+    // them to the rest.
+    let dir = atlas_like();
+    for (name, other) in [
+        ("Island North", "Island South"),
+        ("Island South", "Island North"),
+    ] {
+        fs::write(
+            dir.path().join(format!("{name}.md")),
+            format!("# {name}\n\nSee [[{other}]].\n"),
+        )
+        .unwrap();
+    }
+    let island_note = dir.path().join("Island North.md");
+    // Tall enough that the Controls panel shows its Minimap checkbox.
+    let mut s = Shell::open(dir, Vec2::new(1280.0, 1400.0), 1.0);
+    // No background refresh except the one this test asks for.
+    s.app.frozen_now = Some(std::time::Instant::now());
+    s.app.mode = Mode::Map;
+    settle_layout(&mut s);
+    notes_view(&mut s);
+    // The island settles in a corner the minimap covers: hide the minimap
+    // (and close Controls) so the clicks below reach the notes.
+    s.click("Controls");
+    s.click("Minimap");
+    let minimap = s
+        .output
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some("Minimap") && n.role() == egui::accesskit::Role::CheckBox)
+        .and_then(|(_, n)| n.toggled());
+    assert_eq!(
+        minimap,
+        Some(egui::accesskit::Toggled::False),
+        "minimap off"
+    );
+    s.click("Controls");
+    let (from, island, to) = ("Mathematic 003", "Island North", "People 010");
+    let at = at_note(&s, from);
+    right_click(&mut s, at);
+    s.click("Path from here…");
+    let at = at_note(&s, island);
+    assert!(paper(&s).contains(at), "{island} is on the paper");
+    click_at(&mut s, at);
+    for _ in 0..10 {
+        s.frame(vec![egui::Event::PointerMoved(away(&s))]);
+    }
+    // Nothing is drawn, the click did not lock the note instead, and the
+    // bar says why while picking goes on.
+    assert!(s.app.graph_canvas.path_titles().is_empty());
+    assert_eq!(s.app.graph_canvas.locked(), None);
+    let miss = format!("No path from {from} to {island}: click another note");
+    assert!(
+        painted(&s, &miss),
+        "{:?}",
+        s.texts()
+            .iter()
+            .map(|(t, _)| t.clone())
+            .filter(|t| t.contains("path") || t.contains("Path"))
+            .collect::<Vec<_>>()
+    );
+    assert!(painted(&s, "Cancel"));
+    // A note that is joined still gives its path from the same start.
+    let at = at_note(&s, to);
+    click_at(&mut s, at);
+    for _ in 0..30 {
+        s.frame(vec![egui::Event::PointerMoved(away(&s))]);
+    }
+    let path = s.app.graph_canvas.path_titles();
+    assert_eq!(path.first().map(String::as_str), Some(from));
+    assert_eq!(path.last().map(String::as_str), Some(to));
+    assert!(!painted(&s, &miss));
+    s.click("Clear path");
+    let picking = format!("Path from {from}: click another note");
+    let pick_island = |s: &mut Shell| {
+        let at = at_note(s, from);
+        right_click(s, at);
+        s.click("Path from here…");
+        assert!(painted(s, &picking), "a fresh pick has no old message");
+        let at = at_note(s, island);
+        click_at(s, at);
+        for _ in 0..10 {
+            s.frame(vec![egui::Event::PointerMoved(away(s))]);
+        }
+        assert!(painted(s, &miss));
+    };
+    // A miss, then Cancel: the next pick starts without the old message.
+    pick_island(&mut s);
+    s.click("Cancel");
+    assert!(!painted(&s, &miss) && !painted(&s, "Cancel"));
+    pick_island(&mut s);
+    // While picking, the island gains a link to the start. Once the graph
+    // has the new link, the old message goes and the island can be picked.
+    let degree = s.app.graph_canvas.degree_of(island).unwrap();
+    let text = fs::read_to_string(&island_note).unwrap();
+    fs::write(&island_note, format!("{text}\nAlso [[{from}]].\n")).unwrap();
+    let ctx = s.ctx.clone();
+    s.app.refresh(&ctx);
+    let start = std::time::Instant::now();
+    while s.app.graph_canvas.degree_of(island) == Some(degree)
+        && start.elapsed() < Duration::from_secs(20)
+    {
+        std::thread::sleep(Duration::from_millis(30));
+        s.frame(vec![]);
+    }
+    assert_eq!(s.app.graph_canvas.degree_of(island), Some(degree + 1));
+    settle_layout(&mut s);
+    assert!(!painted(&s, &miss), "no stale message after the refresh");
+    assert!(painted(&s, &picking) && painted(&s, "Cancel"));
+    let at = at_note(&s, island);
+    assert!(paper(&s).contains(at), "{island} is on the paper");
+    click_at(&mut s, at);
+    for _ in 0..30 {
+        s.frame(vec![egui::Event::PointerMoved(away(&s))]);
+    }
+    let path = s.app.graph_canvas.path_titles();
+    assert_eq!(path.first().map(String::as_str), Some(from));
+    assert_eq!(path.last().map(String::as_str), Some(island));
+    s.click("Clear path");
+    assert!(s.app.graph_canvas.path_titles().is_empty());
+}

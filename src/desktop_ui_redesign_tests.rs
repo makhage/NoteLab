@@ -52,6 +52,9 @@ mod nav_tests;
 // Rendering, embeds, the inline title, status counts and header (render slice).
 #[path = "desktop_render_ui_tests.rs"]
 mod render_ui;
+// Every view, dialog and palette command keeps its text apart.
+#[path = "desktop_layout_sweep_tests.rs"]
+mod layout_sweep;
 // Live Preview widgets in the Write view (preview slice).
 #[path = "desktop_live_widgets_ui_tests.rs"]
 mod live_widgets_ui;

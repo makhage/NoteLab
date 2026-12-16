@@ -248,6 +248,34 @@ def exercise_files(client, vault):
     assert status["unresolved_connections"] == 3, status
 
 
+def exercise_filters(client, vault):
+    """find_notes runs the app's search language (tags, properties, paths)
+    and returns note identities only; neighbors compact lists each linked
+    note once with its link count."""
+    (vault / "Lab").mkdir()
+    for i, (status, tags) in enumerate([("failed", "#thermal"), ("passed", "#thermal"),
+                                         ("failed", "#optical"), ("failed", "#thermal #x")]):
+        (vault / "Lab" / f"Run {i}.md").write_text(
+            f"---\nstatus: {status}\n---\nPart of [[Hub]] and [[Hub]] again.\n\n{tags}\n", encoding="utf-8")
+    (vault / "Hub.md").write_text("The hub.", encoding="utf-8")
+    found = client.call("find_notes", {"query": "tag:#thermal [status:failed]"})
+    assert found["total"] == 2 and found["next_offset"] is None, found
+    assert sorted(n["path"] for n in found["notes"]) == ["Lab/Run 0.md", "Lab/Run 3.md"], found
+    assert set(found["notes"][0]) == {"id", "path", "title"}, found
+    page = client.call("find_notes", {"query": "path:Lab", "limit": 3})
+    assert page["total"] == 4 and page["next_offset"] == 3, page
+    rest = client.call("find_notes", {"query": "path:Lab", "offset": 3, "limit": 3,
+                                      "graph_revision": page["graph_revision"]})
+    assert len(rest["notes"]) == 1 and rest["next_offset"] is None, rest
+    client.call("find_notes", {"query": "[status"}, error="invalid_request")
+    hub = next(n["id"] for n in client.call("find_notes", {"query": "file:Hub"})["notes"])
+    full = client.call("neighbors", {"note_id": hub, "incoming": True, "limit": 100})
+    assert full["total"] == 8 and len(full["connections"]) == 8, full
+    compact = client.call("neighbors", {"note_id": hub, "incoming": True, "compact": True})
+    assert compact["total"] == 4 and all(n["links"] == 2 for n in compact["notes"]), compact
+    assert "connections" not in compact and "excerpt" not in json.dumps(compact), compact
+
+
 def exercise(binary, modern):
     with tempfile.TemporaryDirectory(dir=ROOT / ".test-work") as tmp:
         vault = pathlib.Path(tmp)
@@ -257,11 +285,13 @@ def exercise(binary, modern):
         client = Client(binary, vault, modern)
         try:
             tools = {t["name"]: t for t in client.request("tools/list", {})["tools"]}
-            assert set(tools) == {"vault_status", "list_notes", "list_pins", "search", "fetch", "outline", "read_section", "neighbors", "find_path", "build_context", "resolve", "propose_changes", "apply_changes", "map_communities", "research_start", "research_follow_up", "research_status"}, set(tools)
+            assert set(tools) == {"vault_status", "list_notes", "list_pins", "search", "fetch", "outline", "read_section", "neighbors", "find_notes", "find_path", "build_context", "resolve", "propose_changes", "apply_changes", "map_communities", "research_start", "research_follow_up", "research_status"}, set(tools)
             assert set(tools["read_section"]["inputSchema"]["required"]) == {"note_id", "section_id", "graph_revision"}
             assert set(tools["find_path"]["inputSchema"]["required"]) == {"source_note_id", "target_note_id", "graph_revision"}
             assert tools["find_path"]["annotations"]["readOnlyHint"]
             assert tools["list_pins"]["annotations"]["readOnlyHint"]
+            assert tools["find_notes"]["annotations"]["readOnlyHint"]
+            assert set(tools["find_notes"]["inputSchema"]["required"]) == {"query"}
             status = client.call("vault_status")
             assert status["notes"] == 3 and not status["write_enabled"]
             rev = status["graph_revision"]
@@ -337,6 +367,7 @@ def exercise(binary, modern):
             assert fetched["blocks"][0]["text"] == heading["text"]
             exercise_outline(client, vault)
             exercise_files(client, vault)
+            exercise_filters(client, vault)
             # Escaped wiki aliases in tables use the same destination as the reader.
             table_source = "| Source | Finding |\n| --- | --- |\n| [[C\\|Result]] | supported |\n"
             (vault / "Table.md").write_text(table_source, encoding="utf-8")

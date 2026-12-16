@@ -131,16 +131,20 @@ impl Grid {
         let Some((x0, x1, y0, y1)) = self.span(r) else {
             return 0;
         };
-        let mut seen = Vec::new();
         let mut cost = 0;
         for y in y0..=y1 {
             for x in x0..=x1 {
                 for &k in &self.cells[y * self.cols + x] {
-                    if seen.contains(&k) {
+                    let (other, kind) = self.items[k as usize];
+                    // Each item once: only in the first cell (row by row)
+                    // that it and `r` share. Its cells are the ones it was
+                    // inserted into, so this needs no list of those seen.
+                    let Some((ox0, _, oy0, _)) = self.span(other) else {
+                        continue;
+                    };
+                    if (x, y) != (ox0.max(x0), oy0.max(y0)) {
                         continue;
                     }
-                    seen.push(k);
-                    let (other, kind) = self.items[k as usize];
                     if !other.intersects(r) {
                         continue;
                     }
@@ -675,11 +679,11 @@ pub fn arcs(members: &[Member], groups: usize, room: ArcRoom) -> Arcs {
     if rows_needed(&by_group) > limit {
         let mut all: Vec<&Member> = members.iter().collect();
         all.sort_by(|a, b| a.rank.cmp(&b.rank).then(a.node.cmp(&b.node)));
-        let mut kept = all.len();
-        while kept > 1 {
-            kept -= 1;
-            let keep: Vec<usize> = all[..kept].iter().map(|m| m.node).collect();
-            let trial: Vec<Vec<&Member>> = by_group
+        // The most important `kept` members, still in their groups.
+        let kept_of = |kept: usize| -> Vec<Vec<&Member>> {
+            let keep: std::collections::HashSet<usize> =
+                all[..kept].iter().map(|m| m.node).collect();
+            by_group
                 .iter()
                 .map(|g| {
                     g.iter()
@@ -687,12 +691,26 @@ pub fn arcs(members: &[Member], groups: usize, room: ArcRoom) -> Arcs {
                         .filter(|m| keep.contains(&m.node))
                         .collect()
                 })
-                .collect();
-            if rows_needed(&trial) <= limit {
-                overflow = all[kept..].iter().map(|m| m.node).collect();
-                by_group = trial;
-                break;
+                .collect()
+        };
+        let fits = |kept: usize| rows_needed(&kept_of(kept)) <= limit;
+        // Keep as many as fit. The rows needed only grow with the number
+        // kept, so bisect for it (each trial is linear) rather than drop
+        // one member at a time: a hub may have thousands of neighbours.
+        if all.len() > 1 && fits(1) {
+            // `lo` always fits; `hi` never does (all of them did not).
+            let (mut lo, mut hi) = (1, all.len());
+            while hi - lo > 1 {
+                let mid = lo + (hi - lo) / 2;
+                if fits(mid) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
             }
+            let trial = kept_of(lo);
+            overflow = all[lo..].iter().map(|m| m.node).collect();
+            by_group = trial;
         }
     }
     for g in &mut by_group {
@@ -1585,5 +1603,179 @@ mod tests {
         assert_eq!(shortest_path(around, 6, 2, 0), Some(vec![2, 1, 0]));
         assert_eq!(shortest_path(around, 6, 0, 5), None);
         assert_eq!(shortest_path(around, 6, 3, 3), Some(vec![3]));
+    }
+
+    /// The members left without a row, chosen as the arrangement first did:
+    /// drop the least important one at a time until the rest fit.
+    fn overflow_by_dropping(members: &[Member], groups: usize, room: ArcRoom) -> Vec<usize> {
+        let capacity = ((room.size.y / room.row).floor() as usize).max(2);
+        let limit = capacity as f32 * room.row * 2.0;
+        let needed = |kept: &[&Member]| {
+            let mut count = vec![0usize; groups.max(1)];
+            for m in kept {
+                count[m.group.min(groups.saturating_sub(1))] += 1;
+            }
+            count
+                .iter()
+                .filter(|c| **c > 0)
+                .map(|&c| c as f32 * room.row + room.heading)
+                .sum::<f32>()
+        };
+        let mut all: Vec<&Member> = members.iter().collect();
+        all.sort_by(|a, b| a.rank.cmp(&b.rank).then(a.node.cmp(&b.node)));
+        if needed(&all) <= limit {
+            return Vec::new();
+        }
+        let mut kept = all.len();
+        while kept > 1 {
+            kept -= 1;
+            if needed(&all[..kept]) <= limit {
+                return all[kept..].iter().map(|m| m.node).collect();
+            }
+        }
+        Vec::new()
+    }
+
+    #[test]
+    fn hub_arcs_keep_exactly_the_members_the_one_at_a_time_search_kept() {
+        let room = ArcRoom {
+            size: Vec2::new(800.0, 640.0),
+            row: 17.0,
+            heading: 15.0,
+            hub: 18.0,
+            heading_width: 90.0,
+            centre: 150.0,
+        };
+        let mut cases = 0;
+        for n in [1usize, 2, 3, 7, 40, 66, 75, 76, 77, 120, 300] {
+            for groups in [1usize, 2, 5, 9] {
+                for height in [60.0f32, 120.0, 300.0, 640.0] {
+                    // Ties in rank (broken by node) and uneven groups.
+                    let members: Vec<Member> = (0..n)
+                        .map(|k| Member {
+                            node: 1000 + k * 3,
+                            group: (k * 7 + k / 3) % groups,
+                            angle: (k as f32 * 0.37) % std::f32::consts::TAU,
+                            width: 80.0 + (k % 6) as f32 * 20.0,
+                            key: format!("{:04}", (k * 11) % 997),
+                            rank: (k % 13) as u32,
+                        })
+                        .collect();
+                    let room = ArcRoom {
+                        size: Vec2::new(800.0, height),
+                        ..room
+                    };
+                    let mut want = overflow_by_dropping(&members, groups, room);
+                    let got = arcs(&members, groups, room);
+                    let mut overflow: Vec<usize> = got.overflow.iter().map(|(m, _)| *m).collect();
+                    // Same members, same order (most important first).
+                    assert_eq!(overflow, want, "n={n} groups={groups} height={height}");
+                    let mut placed: Vec<usize> = got.rows.iter().filter_map(|r| r.node).collect();
+                    placed.append(&mut overflow);
+                    placed.sort_unstable();
+                    want = members.iter().map(|m| m.node).collect();
+                    assert_eq!(placed, want, "every member once");
+                    cases += 1;
+                }
+            }
+        }
+        assert_eq!(cases, 176);
+    }
+
+    #[test]
+    fn a_hub_with_thousands_of_neighbours_is_arranged_without_stalling() {
+        // One member at a time with a list lookup took about n³ steps here.
+        let n = 6000;
+        let members: Vec<Member> = (0..n)
+            .map(|k| member(k + 1, k % 12, (k as f32 * 0.06) % 360.0, 140.0))
+            .collect();
+        let room = ArcRoom {
+            size: Vec2::new(900.0, 700.0),
+            row: 17.0,
+            heading: 15.0,
+            hub: 18.0,
+            heading_width: 90.0,
+            centre: 150.0,
+        };
+        let start = std::time::Instant::now();
+        let got = arcs(&members, 12, room);
+        let took = start.elapsed();
+        let placed = got.rows.iter().filter(|r| r.node.is_some()).count();
+        assert!(placed > 0 && placed < 100, "{placed} rows");
+        assert_eq!(placed + got.overflow.len(), n);
+        assert_eq!(
+            got.overflow.iter().map(|(m, _)| *m).collect::<Vec<_>>(),
+            overflow_by_dropping(&members, 12, room)
+        );
+        // Generous for a debug build on a busy machine; the old search
+        // needed minutes.
+        assert!(took.as_secs_f32() < 5.0, "{took:?}");
+    }
+
+    /// The collision cost as it was first written: each item once, found
+    /// with a list of those already seen.
+    fn cost_with_seen_list(grid: &Grid, r: Rect, own: Option<u32>) -> usize {
+        let Some((x0, x1, y0, y1)) = grid.span(r) else {
+            return 0;
+        };
+        let mut seen = Vec::new();
+        let mut cost = 0;
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                for &k in &grid.cells[y * grid.cols + x] {
+                    if seen.contains(&k) {
+                        continue;
+                    }
+                    seen.push(k);
+                    let (other, kind) = grid.items[k as usize];
+                    if !other.intersects(r) {
+                        continue;
+                    }
+                    cost += match kind {
+                        Kind::Overlay => 40,
+                        Kind::Label(_) => 20,
+                        Kind::Mark(m) if Some(m) == own => 0,
+                        Kind::Mark(_) => 2,
+                        Kind::Soft => 1,
+                    };
+                }
+            }
+        }
+        cost
+    }
+
+    #[test]
+    fn collision_cost_counts_each_item_once_as_before() {
+        let bounds = Rect::from_min_size(Pos2::new(-30.0, 10.0), Vec2::new(900.0, 640.0));
+        let mut grid = Grid::new(bounds, 28.0);
+        let points = scatter(2400, bounds.expand(60.0), 7);
+        for (k, p) in points.iter().enumerate() {
+            // Marks, labels wider than a cell, overlays, soft text, and
+            // some partly or wholly outside the grid.
+            let (size, kind) = match k % 9 {
+                0 => (Vec2::new(150.0, 16.0), Kind::Label(k as u32)),
+                1 => (Vec2::new(260.0, 70.0), Kind::Overlay),
+                2 => (Vec2::new(90.0, 20.0), Kind::Soft),
+                _ => (Vec2::splat(6.0 + (k % 5) as f32), Kind::Mark(k as u32)),
+            };
+            grid.insert(Rect::from_center_size(*p, size), kind);
+        }
+        let probes = scatter(600, bounds.expand(120.0), 11);
+        let mut nonzero = 0;
+        for (k, p) in probes.iter().enumerate() {
+            let size = Vec2::new(20.0 + (k % 17) as f32 * 14.0, 12.0 + (k % 3) as f32 * 9.0);
+            let r = Rect::from_center_size(*p, size);
+            for own in [None, Some((k * 9 % 2400) as u32 + 3)] {
+                let want = cost_with_seen_list(&grid, r, own);
+                assert_eq!(grid.cost(r, own), want, "{r:?} {own:?}");
+                nonzero += usize::from(want > 0);
+            }
+        }
+        assert!(nonzero > 600, "the probes hit something: {nonzero}");
+        // Wholly outside, and not finite.
+        let far = Rect::from_min_size(Pos2::new(5000.0, 5000.0), Vec2::splat(10.0));
+        assert_eq!(grid.cost(far, None), 0);
+        let nan = Rect::from_min_size(Pos2::new(f32::NAN, 0.0), Vec2::splat(10.0));
+        assert_eq!(grid.cost(nan, None), 0);
     }
 }

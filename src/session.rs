@@ -277,6 +277,16 @@ pub struct AppState {
 }
 /// Appshell slice: "Glass strength" when none was chosen.
 pub const DEFAULT_GLASS: f32 = 0.5;
+
+/// A stored glass strength made usable: finite, 0 (subtle) to 1
+/// (strongest), else the default. The one rule for reading and drawing it.
+pub fn clean_glass_strength(strength: f32) -> f32 {
+    if strength.is_finite() {
+        strength.clamp(0.0, 1.0)
+    } else {
+        DEFAULT_GLASS
+    }
+}
 fn is_default_glass(f: &f32) -> bool {
     *f == DEFAULT_GLASS
 }
@@ -432,11 +442,7 @@ impl AppState {
         state.uri_trusted.truncate(MAX_TRUSTED);
         state.callback_schemes.truncate(MAX_TRUSTED);
         // Appshell slice: an unusable strength (a hand edit) is made usable.
-        state.glass_strength = if state.glass_strength.is_finite() {
-            state.glass_strength.clamp(0.0, 1.0)
-        } else {
-            DEFAULT_GLASS
-        };
+        state.glass_strength = clean_glass_strength(state.glass_strength);
         state.validate()?;
         Ok(state)
     }

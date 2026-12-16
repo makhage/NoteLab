@@ -61,7 +61,7 @@ fn aside(note: &Note, shared: &HashSet<String>) -> Option<String> {
 
 /// Lay out `text` in at most `width`, keeping its end: paths are told apart by
 /// their trailing names.
-fn tail_galley(ui: &egui::Ui, text: &str, size: f32, width: f32) -> Arc<egui::Galley> {
+pub(super) fn tail_galley(ui: &egui::Ui, text: &str, size: f32, width: f32) -> Arc<egui::Galley> {
     let layout = |t: String| {
         ui.fonts(|f| f.layout_no_wrap(t, egui::FontId::proportional(size), Color32::PLACEHOLDER))
     };
@@ -1664,17 +1664,30 @@ impl NoteLabApp {
                     // backlinks (the panes slice's count) and properties, cached.
                     self.status_counts(ui);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(
-                                if self.refresh_inflight.is_some() && self.busy.is_none() {
-                                    "Checking files…"
-                                } else {
-                                    "Local Markdown"
-                                },
-                            )
-                            .size(11.5)
-                            .color(muted()),
-                        );
+                        // The right side keeps to the room the counts leave:
+                        // its hints show only when they fit.
+                        let clip = ui.clip_rect().intersect(ui.max_rect());
+                        ui.set_clip_rect(clip);
+                        let fits = |ui: &egui::Ui, text: &str| {
+                            let width = ui.fonts(|f| {
+                                f.layout_no_wrap(
+                                    text.to_owned(),
+                                    egui::FontId::proportional(11.5),
+                                    Color32::PLACEHOLDER,
+                                )
+                                .size()
+                                .x
+                            });
+                            ui.available_width() > width + 12.0
+                        };
+                        let place = if self.refresh_inflight.is_some() && self.busy.is_none() {
+                            "Checking files…"
+                        } else {
+                            "Local Markdown"
+                        };
+                        if fits(ui, place) {
+                            ui.label(RichText::new(place).size(11.5).color(muted()));
+                        }
                         if self.mode == Mode::Write && self.current.is_some() {
                             ui.add_space(10.0);
                             let source = super::markdown_style::source_mode(ui.ctx());
@@ -1695,11 +1708,13 @@ impl NoteLabApp {
                                 super::markdown_style::set_source_mode(ui.ctx(), !source);
                             }
                             ui.add_space(6.0);
-                            ui.label(
-                                RichText::new("Type [[ to link a note")
-                                    .size(11.5)
-                                    .color(muted()),
-                            );
+                            if fits(ui, "Type [[ to link a note") {
+                                ui.label(
+                                    RichText::new("Type [[ to link a note")
+                                        .size(11.5)
+                                        .color(muted()),
+                                );
+                            }
                             // Vim slice: mode, keys being typed, command line.
                             self.vim_status(ui);
                         }
@@ -1828,11 +1843,17 @@ impl NoteLabApp {
                     {
                         bookmark_search = true;
                     }
+                    // The hint takes the room the buttons leave, shortened.
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.label(
-                            RichText::new("Up/Down to choose  ·  Return to open  ·  Esc to close")
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(
+                                    "Up/Down to choose  ·  Return to open  ·  Esc to close",
+                                )
                                 .size(11.5)
                                 .color(muted()),
+                            )
+                            .truncate(),
                         );
                     });
                 });

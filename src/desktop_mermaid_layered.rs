@@ -265,8 +265,8 @@ pub(crate) struct Laid {
     pub nodes: Vec<Rect>,
     pub clusters: Vec<Option<Rect>>,
     /// Each edge's line from its source's border to its target's (empty for
-    /// an edge that cannot be drawn, such as one from a group to its own
-    /// member).
+    /// an edge that cannot be drawn; one between a group and its own member
+    /// runs from the member to the group's nearest side).
     pub lines: Vec<Vec<Pos2>>,
     /// Each labelled edge's label centre.
     pub labels: Vec<Option<Pos2>>,
@@ -1851,6 +1851,21 @@ pub(crate) fn layout_with(g: &Graph, style: Style, extras: &Extras) -> Laid {
                     if g.edges[e].label.is_some() && laid.labels[e].is_none() {
                         laid.labels[e] = Some(p + (q - p) * 0.5);
                     }
+                } else if ra.is_positive() && rb.is_positive() && a != b {
+                    // A group and its own member (a C4 element related to
+                    // the boundary holding it): a short line from the
+                    // member to the group's nearest side.
+                    let (inner, outer) = if ra.contains_rect(rb) {
+                        (rb, ra)
+                    } else {
+                        (ra, rb)
+                    };
+                    let (p, q) = to_own_group(inner, outer);
+                    let (p, q) = if rb.contains_rect(ra) { (p, q) } else { (q, p) };
+                    laid.lines[e] = vec![p, q];
+                    if g.edges[e].label.is_some() && laid.labels[e].is_none() {
+                        laid.labels[e] = Some(p + (q - p) * 0.5);
+                    }
                 }
             }
         }
@@ -1867,6 +1882,38 @@ pub(crate) fn layout_with(g: &Graph, style: Style, extras: &Extras) -> Laid {
     }
     laid.size = size;
     laid
+}
+
+/// A line from a member's side to the nearest side of the group holding
+/// it: (point on the member, point on the group).
+fn to_own_group(inner: Rect, outer: Rect) -> (Pos2, Pos2) {
+    let c = inner.center();
+    [
+        (
+            inner.left() - outer.left(),
+            pos2(inner.left(), c.y),
+            pos2(outer.left(), c.y),
+        ),
+        (
+            outer.right() - inner.right(),
+            pos2(inner.right(), c.y),
+            pos2(outer.right(), c.y),
+        ),
+        (
+            inner.top() - outer.top(),
+            pos2(c.x, inner.top()),
+            pos2(c.x, outer.top()),
+        ),
+        (
+            outer.bottom() - inner.bottom(),
+            pos2(c.x, inner.bottom()),
+            pos2(c.x, outer.bottom()),
+        ),
+    ]
+    .into_iter()
+    .min_by(|x, y| x.0.total_cmp(&y.0))
+    .map(|(_, p, q)| (p, q))
+    .unwrap_or((c, c))
 }
 
 /// mm-polish: drop interior points that lie on the straight line between

@@ -46,6 +46,10 @@ pub(in crate::desktop) struct Files {
     saving: Option<Saving>,
 }
 impl Files {
+    /// Writing not yet saved, or a save under way.
+    pub(in crate::desktop) fn pending(&self) -> bool {
+        self.saving.is_some() || self.open.iter().any(|f| f.dirty())
+    }
     pub(in crate::desktop) fn active(&self) -> Option<usize> {
         self.active.filter(|&i| i < self.open.len())
     }

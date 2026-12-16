@@ -263,6 +263,9 @@ pub struct Snapshot {
     /// graph_links and graph_notebook policies, built on their first use and
     /// kept for this snapshot (one graph revision).
     pub(crate) graphnav: std::sync::OnceLock<crate::retrieval::GraphNavIndex>,
+    /// graph_budget slice: sentence units, mention edges and the PageRank
+    /// operator for graph_budget, built on first use like `graphnav`.
+    pub(crate) graph_budget: std::sync::OnceLock<crate::retrieval::BudgetIndex>,
 }
 impl Snapshot {
     pub(crate) fn new(notes: Vec<Note>) -> Self {
@@ -333,6 +336,7 @@ impl Snapshot {
             incoming_connections,
             outgoing_files,
             graphnav: std::sync::OnceLock::new(),
+            graph_budget: std::sync::OnceLock::new(),
         }
     }
     /// Graphnav slice: indexes into `connections` of the links written in
@@ -347,6 +351,17 @@ impl Snapshot {
     /// The notebook's files that are not notes, as listed for this snapshot.
     pub fn files(&self) -> &[String] {
         &self.files
+    }
+    /// The same notes (id, path and content revision, in order) and the same
+    /// other files: what a refresh compares before keeping a snapshot.
+    pub fn same_scan(&self, other: &Snapshot) -> bool {
+        self.notes.len() == other.notes.len()
+            && self
+                .notes
+                .iter()
+                .zip(&other.notes)
+                .all(|(a, b)| a.id == b.id && a.path == b.path && a.revision == b.revision)
+            && self.files == other.files
     }
     /// Files this note links to or embeds, in source order (empty for an
     /// unknown note).

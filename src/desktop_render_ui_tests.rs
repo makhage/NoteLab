@@ -382,6 +382,159 @@ fn the_breadcrumb_reveals_a_folder_and_the_menu_holds_note_commands() {
     assert!(root.join("Projects/Plan.md").is_file());
 }
 
+/// Every text drawn this frame with the part of it its clip lets show.
+fn drawn(s: &Shell) -> Vec<(String, egui::Rect)> {
+    fn visit(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::Shape::Text(t) => {
+                let shows = t
+                    .galley
+                    .mesh_bounds
+                    .translate(t.pos.to_vec2())
+                    .intersect(clip);
+                if shows.is_positive() {
+                    out.push((t.galley.job.text.clone(), shows));
+                }
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|s| visit(s, clip, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for c in &s.output.shapes {
+        visit(&c.shape, c.clip_rect, &mut out);
+    }
+    out
+}
+
+/// The document bar's folder buttons: (folder, bounds).
+fn crumbs(s: &Shell) -> Vec<(String, egui::Rect)> {
+    s.output
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .filter_map(|(_, n)| {
+            let full = n.label()?.strip_prefix("Reveal folder ")?.to_owned();
+            let b = n.bounds()?;
+            Some((
+                full,
+                egui::Rect::from_min_max(
+                    egui::pos2(b.x0 as f32, b.y0 as f32),
+                    egui::pos2(b.x1 as f32, b.y1 as f32),
+                ),
+            ))
+        })
+        .collect()
+}
+
+#[test]
+fn a_long_path_never_draws_over_the_view_switch_or_the_note_actions() {
+    // The user's screenshot: this path ran under Write, Read, Graph, Pin
+    // and History in the document bar.
+    let deep = "PROFESSIONAL EXAM/EAK TOPICS/WATER BOUNDARIES/\
+                Case Laws (Water Boundaries, OTHERS)/Tiny (Township) v. Battaglia, 2013.md";
+    let (mut s, _root) = open(&[
+        ("Welcome.md", b"# Welcome\n"),
+        (deep, b"# Tiny (Township) v. Battaglia, 2013\n\n#Intent\n"),
+    ]);
+    s.select(deep);
+    // The bar sits under the 40pt toolbar, above the writing.
+    let in_bar = |r: &egui::Rect| r.center().y > 40.0 && r.center().y < 100.0;
+    let labels = [
+        "Write",
+        "Read",
+        "Graph",
+        "Pin",
+        "Pinned",
+        "History…",
+        "Save",
+        "•••",
+    ];
+    let mut folded = false;
+    for (width, mode) in [
+        (1280.0, Mode::Read),
+        (1100.0, Mode::Write),
+        (980.0, Mode::Read),
+        (860.0, Mode::Map),
+        (760.0, Mode::Read),
+    ] {
+        s.size = Vec2::new(width, 850.0);
+        s.app.mode = mode;
+        s.settle();
+        let controls: Vec<(&str, egui::Rect)> = [
+            "Write",
+            "Read",
+            "Graph",
+            "Pin",
+            "History…",
+            "Save",
+            "More note actions",
+        ]
+        .into_iter()
+        .filter_map(|n| nodes_named(&s, n).into_iter().find(in_bar).map(|r| (n, r)))
+        .collect();
+        assert!(controls.len() >= 4, "{width}: {controls:?}");
+        let first = controls
+            .iter()
+            .map(|(_, r)| r.left())
+            .fold(f32::MAX, f32::min);
+        // Nothing but a control's own label shows on top of it.
+        for (text, shows) in drawn(&s) {
+            if labels.contains(&text.as_str()) {
+                continue;
+            }
+            for (name, control) in &controls {
+                assert!(
+                    !shows.intersects(control.shrink(1.0)),
+                    "{width} {mode:?}: {text:?} at {shows:?} draws over {name} at {control:?}"
+                );
+            }
+        }
+        // Each folder button is a folder of this path, left of the controls.
+        let shown: Vec<_> = crumbs(&s).into_iter().filter(|(_, r)| in_bar(r)).collect();
+        for (full, r) in &shown {
+            assert!(deep.starts_with(&format!("{full}/")), "{full:?}");
+            assert!(
+                r.right() <= first + 0.5,
+                "{width}: {full:?} at {r:?}, controls from {first}"
+            );
+        }
+        folded |= drawn(&s)
+            .iter()
+            .any(|(t, r)| t == "…" && in_bar(r) && r.right() <= first);
+        if width == 1280.0 {
+            // A wide window still names the folder holding the note.
+            let parent = deep.rsplit_once('/').unwrap().0;
+            assert!(shown.iter().any(|(f, _)| f == parent), "{shown:?}");
+        }
+    }
+    assert!(folded, "a narrow window folds the outer folders into …");
+    // The outermost folder button ("…" when folded) still reveals its folder.
+    s.app.collapse_folders(&s.ctx);
+    s.settle();
+    let outer = crumbs(&s)
+        .into_iter()
+        .filter(|(_, r)| in_bar(r))
+        .map(|(f, _)| f)
+        .min_by_key(|f| f.len())
+        .unwrap();
+    // The next row inside it: a folder, or (all folded) the note's title.
+    let inside = deep[outer.len() + 1..].split('/').next().unwrap();
+    let inside = inside.strip_suffix(".md").unwrap_or(inside).to_owned();
+    let in_sidebar = |s: &Shell| {
+        s.texts()
+            .iter()
+            // The sidebar column, not the note's own title.
+            .any(|(t, r)| *t == inside && !in_bar(r) && r.right() <= 220.0)
+    };
+    assert!(!in_sidebar(&s), "{inside:?} starts hidden");
+    s.click(&format!("Reveal folder {outer}"));
+    assert!(in_sidebar(&s), "{outer:?} {:?}", s.texts());
+}
+
 #[test]
 fn footnotes_list_and_properties_follow_their_setting() {
     let note = "---\nstatus: draft\n---\n# Welcome\n\nA claim^[an inline note] and[^r].\n\n[^r]: A regular note.\n";

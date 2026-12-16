@@ -3,7 +3,7 @@ use crate::{
     editing::{DraftCheckpoint, EditBuffer},
     graph::Note,
     startup::{NotebookParent, NotebookSpec},
-    storage::RecoveryDraft,
+    storage::{RecoveryDraft, ScanCache},
     ContextBundle, Policy, RetrievalBudget, Snapshot, Vault,
 };
 use eframe::egui::{self, Color32, RichText, Vec2};
@@ -324,9 +324,24 @@ enum AppEvent {
     Shell(shell_view::Done),
 }
 enum RefreshResult {
-    Completed(crate::Result<Option<Snapshot>>),
+    Completed(crate::Result<Option<Arc<Snapshot>>>),
     Superseded,
 }
+/// A notebook is checked for outside changes this long after the last check,
+/// while the app is otherwise idle.
+const REFRESH_AFTER: Duration = Duration::from_secs(3);
+/// Every this many checks, every note is read again in full instead of
+/// trusting file stamps (a backstop for file systems with unusual stamps).
+const FULL_REFRESH_EVERY: u64 = 20;
+/// The quick wake-up while something is under way; idle windows sleep until
+/// the next check instead of redrawing four times a second.
+const BUSY_TICK: Duration = Duration::from_millis(250);
+/// With no input for [`ACTIVE_FOR`], the window wakes for a check this often;
+/// any input still starts a check once [`REFRESH_AFTER`] has passed.
+const IDLE_REFRESH_AFTER: Duration = Duration::from_secs(15);
+/// How long after the last input the quick wake-up continues, so short
+/// timers that follow typing or clicks (saves, settings) are served on time.
+const ACTIVE_FOR: Duration = Duration::from_secs(5);
 pub struct NoteLabApp {
     vault: Option<Vault>,
     snapshot: Option<Arc<Snapshot>>,
@@ -354,6 +369,13 @@ pub struct NoteLabApp {
     focus: bool,
     last_edit: Instant,
     last_refresh: Instant,
+    /// The last frame with input (keys, pointer, files dragged in).
+    last_input: Instant,
+    /// File stamps kept between checks, for the notebook at this root, so a
+    /// check re-reads only notes that changed.
+    scan_cache: Arc<Mutex<(PathBuf, ScanCache)>>,
+    /// Checks started, to read everything in full every [`FULL_REFRESH_EVERY`].
+    refreshes: u64,
     /// Tests only: a frozen "now" for the idle autosave/refresh clocks.
     #[cfg(test)]
     frozen_now: Option<Instant>,
@@ -461,6 +483,9 @@ impl NoteLabApp {
             focus: false,
             last_edit: Instant::now(),
             last_refresh: Instant::now(),
+            last_input: Instant::now(),
+            scan_cache: Arc::new(Mutex::new((PathBuf::new(), ScanCache::default()))),
+            refreshes: 0,
             #[cfg(test)]
             frozen_now: None,
             notice: None,
@@ -587,6 +612,9 @@ impl NoteLabApp {
         }
     }
     fn apply_snapshot(&mut self, s: Snapshot) {
+        self.apply_shared_snapshot(Arc::new(s));
+    }
+    fn apply_shared_snapshot(&mut self, s: Arc<Snapshot>) {
         self.excerpt_cache.clear();
         for (id, b) in &mut self.buffers {
             let before = (self.current.as_ref() == Some(id))
@@ -598,7 +626,7 @@ impl NoteLabApp {
                 self.editor_activity = self.editor_activity.wrapping_add(1);
             }
         }
-        self.snapshot = Some(Arc::new(s));
+        self.snapshot = Some(s);
         self.connection_pages = [0; 2];
         self.last_refresh = Instant::now();
         self.search_revision.clear();
@@ -673,6 +701,9 @@ impl NoteLabApp {
             let generations = self.worker_generation.clone();
             let generation = generations.fetch_add(1, Ordering::SeqCst) + 1;
             self.refresh_inflight = Some(generation);
+            self.refreshes += 1;
+            let full = self.refreshes % FULL_REFRESH_EVERY == 0;
+            let scan = self.scan_cache.clone();
             let gate = self.io_gate.clone();
             let tx = self.tx.clone();
             let ctx = ctx.clone();
@@ -683,8 +714,8 @@ impl NoteLabApp {
                         RefreshResult::Superseded
                     } else {
                         let result = match previous {
-                            Some(s) => v.refresh_snapshot(&s),
-                            None => v.snapshot().map(Some),
+                            Some(s) => refresh_against(&v, &scan, &s, full),
+                            None => v.snapshot().map(|s| Some(Arc::new(s))),
                         };
                         if generations.load(Ordering::SeqCst) == generation {
                             RefreshResult::Completed(result)
@@ -763,7 +794,7 @@ impl NoteLabApp {
                 }
                 self.last_refresh = Instant::now();
                 match result {
-                    RefreshResult::Completed(Ok(Some(s))) => self.apply_snapshot(s),
+                    RefreshResult::Completed(Ok(Some(s))) => self.apply_shared_snapshot(s),
                     RefreshResult::Completed(Ok(None)) | RefreshResult::Superseded => {}
                     RefreshResult::Completed(Err(e)) => {
                         self.notice = Some(format!("Could not refresh notes: {e}"));
@@ -967,7 +998,7 @@ impl NoteLabApp {
                 }
                 if self.busy.is_none()
                     && self.vault.is_some()
-                    && self.idle_since(self.last_refresh) > Duration::from_secs(3)
+                    && self.idle_since(self.last_refresh) > REFRESH_AFTER
                 {
                     self.refresh(ctx);
                 }
@@ -1210,6 +1241,14 @@ impl NoteLabApp {
             theme::set_dark(dark);
             self.reader_cache = None;
         }
+        // Input keeps the quick wake-up going for a few seconds (`idle_wake`).
+        if ctx.input(|i| {
+            !i.raw.events.is_empty()
+                || !i.raw.hovered_files.is_empty()
+                || !i.raw.dropped_files.is_empty()
+        }) {
+            self.last_input = Instant::now();
+        }
         self.poll(ctx);
         // The close decision already checked every dirty buffer. Do not accept a last
         // frame of typing after that check and before the platform closes the window.
@@ -1300,7 +1339,7 @@ impl NoteLabApp {
             self.shell_dialogs(ctx);
             self.notebook_dialog(ctx);
             self.leave_dialog(ctx);
-            ctx.request_repaint_after(Duration::from_millis(250));
+            ctx.request_repaint_after(self.idle_wake());
             return;
         }
         if !self.focus {
@@ -1359,8 +1398,63 @@ impl NoteLabApp {
         self.update_nav(ctx);
         // Media slice: PDF viewer, full-window video, pausing players.
         self.update_media(ctx);
-        ctx.request_repaint_after(Duration::from_millis(250));
+        ctx.request_repaint_after(self.idle_wake());
     }
+    /// How long this window may sleep before its next timed check. While
+    /// anything is under way (recent input, unsaved or saving writing, a
+    /// background job) that is a quarter second; otherwise it is the time
+    /// left until the next idle check for outside changes, so an idle window
+    /// does not redraw four times a second.
+    fn idle_wake(&self) -> Duration {
+        let pending = self.busy.is_some()
+            || self.refresh_inflight.is_some()
+            || self.leave_after_saves.is_some()
+            || self.buffers.values().any(EditBuffer::dirty)
+            || self.shell.files.pending();
+        if pending || self.idle_since(self.last_input) < ACTIVE_FOR {
+            return BUSY_TICK;
+        }
+        if self.vault.is_none() {
+            return REFRESH_AFTER;
+        }
+        IDLE_REFRESH_AFTER
+            .saturating_sub(self.idle_since(self.last_refresh))
+            .clamp(BUSY_TICK, IDLE_REFRESH_AFTER)
+    }
+}
+
+/// One check for outside changes against `previous`. Usually only notes whose
+/// file stamps changed (or are too recent to trust) are read again; `full`
+/// reads every note. `None` when nothing changed; the stamp cache then shares
+/// `previous` rather than keeping a copy of its own.
+fn refresh_against(
+    v: &Vault,
+    scan: &Mutex<(PathBuf, ScanCache)>,
+    previous: &Arc<Snapshot>,
+    full: bool,
+) -> crate::Result<Option<Arc<Snapshot>>> {
+    let mut held = scan.lock().unwrap_or_else(|e| e.into_inner());
+    let (root, cache) = &mut *held;
+    if root.as_path() != v.root() {
+        *root = v.root().to_path_buf();
+        *cache = ScanCache::default();
+    }
+    // An empty cache starts from the snapshot the app holds, so its first
+    // check reads every note but builds no second copy when nothing changed.
+    cache.seed(previous.clone());
+    if full {
+        let result = v.refresh_snapshot(previous);
+        if !matches!(result, Ok(None)) {
+            // The stamps missed a change (or the read failed): start over.
+            *cache = ScanCache::default();
+        }
+        return result.map(|s| s.map(Arc::new));
+    }
+    let fresh = v.refresh_cached(cache)?;
+    if Arc::ptr_eq(&fresh, previous) || cache.adopt(previous) {
+        return Ok(None);
+    }
+    Ok(Some(fresh))
 }
 
 /// Shell slice: before the window opens, take a Markdown file given at
@@ -1561,7 +1655,7 @@ mod tests {
             &ctx,
             AppEvent::Refreshed {
                 generation,
-                result: RefreshResult::Completed(Ok(Some(old))),
+                result: RefreshResult::Completed(Ok(Some(Arc::new(old)))),
             },
         );
         assert_eq!(app.snapshot.as_ref().unwrap().graph_revision, revision);
@@ -1597,7 +1691,7 @@ mod tests {
             &ctx,
             AppEvent::Refreshed {
                 generation,
-                result: RefreshResult::Completed(Ok(Some(old))),
+                result: RefreshResult::Completed(Ok(Some(Arc::new(old)))),
             },
         );
         assert_eq!(app.vault.as_ref().unwrap().root(), next_dir.path());
@@ -1725,6 +1819,63 @@ mod tests {
             fs::read_to_string(dir.path().join("A.md")).unwrap(),
             "External version"
         );
+    }
+
+    /// Checks for outside changes keep one shared snapshot, re-read only
+    /// changed notes, and every [`FULL_REFRESH_EVERY`] read everything.
+    #[test]
+    fn refreshes_share_the_snapshot_and_reread_only_changed_notes() {
+        let (dir, mut app, ctx) = notebook();
+        fs::write(dir.path().join("B.md"), "# B\n\nSecond.\n").unwrap();
+        app.refresh(&ctx);
+        receive_worker(&mut app, &ctx);
+        let shared = app.snapshot.clone().unwrap();
+        assert_eq!(shared.notes.len(), 2);
+        app.refresh(&ctx);
+        receive_worker(&mut app, &ctx);
+        assert!(Arc::ptr_eq(&shared, app.snapshot.as_ref().unwrap()));
+        {
+            let held = app.scan_cache.lock().unwrap();
+            assert_eq!(held.0.as_path(), app.vault.as_ref().unwrap().root());
+            // The stamp cache holds the app's own snapshot, not a copy.
+            assert!(Arc::ptr_eq(&held.1.snapshot().unwrap(), &shared));
+        }
+        // An outside edit is found; the full read every twentieth check
+        // finds it too and starts the stamp cache over.
+        fs::write(dir.path().join("A.md"), "# A\n\nEdited outside.\n").unwrap();
+        app.refreshes = FULL_REFRESH_EVERY - 1;
+        app.refresh(&ctx);
+        receive_worker(&mut app, &ctx);
+        let a = app
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .notes
+            .iter()
+            .find(|n| n.path == "A.md")
+            .unwrap()
+            .text
+            .clone();
+        assert_eq!(a, "# A\n\nEdited outside.\n");
+        assert_eq!(
+            app.scan_cache.lock().unwrap().1.last_refresh().notes,
+            0,
+            "cache reset"
+        );
+        fs::write(dir.path().join("B.md"), "# B\n\nAgain.\n").unwrap();
+        app.refresh(&ctx);
+        receive_worker(&mut app, &ctx);
+        let b = app
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .notes
+            .iter()
+            .find(|n| n.path == "B.md")
+            .unwrap()
+            .text
+            .clone();
+        assert_eq!(b, "# B\n\nAgain.\n");
     }
 
     #[test]

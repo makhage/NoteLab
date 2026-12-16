@@ -570,3 +570,43 @@ fn a_long_class_statement_is_read_quickly() {
     let took = start.elapsed();
     assert!(took.as_millis() < 500, "{took:?}");
 }
+
+#[test]
+fn a_c4_relationship_to_its_own_boundary_is_drawn() {
+    // Left open by the review: the layered layout dropped a line between a
+    // boundary and its own member, so neither it nor its label was drawn.
+    for (source, label) in [
+        (
+            "C4Context\nSystem_Boundary(b, \"Bank\") {\n  System(s, \"Core\")\n}\nRel(s, b, \"reports to\")\n",
+            "reports to",
+        ),
+        (
+            "C4Context\nSystem_Boundary(b, \"Bank\") {\n  System(s, \"Core\")\n}\nRel(b, s, \"governs\")\n",
+            "governs",
+        ),
+    ] {
+        let drawn = texts(source);
+        assert!(drawn.iter().any(|t| t.contains(label)), "{label}: {drawn:?}");
+    }
+}
+
+#[test]
+fn a_swimlane_with_about_a_thousand_labelled_links_lays_out_quickly() {
+    // Left open by the review: every label spot was tested against every
+    // point of every other line, so about 1,000 labels took seconds.
+    let mut source = String::from("swimlane-beta\nsubgraph L\n");
+    for i in 0..500 {
+        for (step, mark) in [(1, 'a'), (2, 'b')] {
+            if i + step < 500 {
+                source.push_str(&format!("  n{i} -->|{mark}{i}| n{}\n", i + step));
+            }
+        }
+    }
+    source.push_str("end\n");
+    let start = std::time::Instant::now();
+    let drawn = texts(&source);
+    let took = start.elapsed();
+    assert!(drawn.iter().any(|t| t == "b497"), "labels drawn");
+    eprintln!("swimlane with 997 labelled links: {took:?}");
+    assert!(took.as_secs_f32() < 3.0, "{took:?}");
+}

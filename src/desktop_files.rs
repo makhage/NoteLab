@@ -771,8 +771,12 @@ pub(super) fn row(
             EntryKind::Note => {
                 if let Some(n) = note {
                     let title = format!("{}{}", if dirty(&n.id) { "• " } else { "" }, n.title);
+                    // The hint (a file name telling same-titled notes apart)
+                    // keeps to under half the row, shortened from the front,
+                    // so the title always shows (the Pinned list does the
+                    // same).
                     let aside = tree_aside(n, shared).map(|a| {
-                        ui.fonts(|f| f.layout_no_wrap(a, egui::FontId::proportional(11.5), muted()))
+                        super::views::tail_galley(ui, &a, 11.5, (right - text_left) * 0.45)
                     });
                     let aside_width = aside.as_ref().map_or(0.0, |g| g.size().x + 10.0);
                     let color = if active { blue() } else { ink() };

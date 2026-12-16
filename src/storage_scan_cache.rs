@@ -146,6 +146,29 @@ impl ScanCache {
     pub fn snapshot(&self) -> Option<Arc<Snapshot>> {
         self.snapshot.clone()
     }
+    /// Start an empty cache from a snapshot the reader already holds. The
+    /// first refresh still reads and hashes every note, but when every note,
+    /// id and other file matches it returns `snapshot` itself instead of
+    /// building a copy; anything different is rebuilt as usual.
+    pub fn seed(&mut self, snapshot: Arc<Snapshot>) {
+        if self.snapshot.is_none() && self.notes.is_empty() {
+            self.snapshot = Some(snapshot);
+        }
+    }
+    /// Keep `snapshot` in place of the cached one when both hold the same
+    /// notes and files ([`Snapshot::same_scan`]), so a reader that already
+    /// holds an equal snapshot does not keep a second copy. Later refreshes
+    /// return `snapshot` itself while nothing changes.
+    pub fn adopt(&mut self, snapshot: &Arc<Snapshot>) -> bool {
+        match &self.snapshot {
+            Some(own) if Arc::ptr_eq(own, snapshot) => true,
+            Some(own) if own.same_scan(snapshot) => {
+                self.snapshot = Some(snapshot.clone());
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 impl Vault {

@@ -227,6 +227,36 @@ fn reduce_transparency_draws_the_window_opaque_and_says_why() {
 /// The glass adds no work per frame: its opacity is worked out when its
 /// inputs change, not on every frame, and idle frames still wait the app's
 /// usual quarter second (no continuous repaints).
+/// An idle window sleeps until its next check for outside changes instead
+/// of redrawing four times a second; input, unsaved writing and background
+/// work bring back the quick wake-up.
+#[test]
+fn an_idle_window_sleeps_until_the_next_check() {
+    let delay = |s: &Shell| s.output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    let mut s = Shell::eight(SIZE, 1.0);
+    s.wait_idle();
+    s.app.last_input = Instant::now() - Duration::from_secs(10);
+    s.app.last_refresh = Instant::now();
+    s.frame(vec![]);
+    assert!(delay(&s) >= Duration::from_secs(2), "{:?}", delay(&s));
+    // Recent input: the quick wake-up serves timers that follow it.
+    s.frame(vec![egui::Event::PointerMoved(egui::pos2(400.0, 300.0))]);
+    assert!(delay(&s) <= Duration::from_millis(250), "{:?}", delay(&s));
+    // Unsaved writing keeps it too, with no input (once hover animations
+    // from the pointer have finished).
+    s.settle();
+    s.app.last_input = Instant::now() - Duration::from_secs(10);
+    s.app.last_refresh = Instant::now();
+    s.frame(vec![]);
+    assert!(delay(&s) >= Duration::from_secs(2), "{:?}", delay(&s));
+    let id = s.app.current.clone().unwrap();
+    let text = s.app.buffers[&id].text.clone() + " more";
+    s.app.buffers.get_mut(&id).unwrap().text = text;
+    s.app.last_edit = Instant::now();
+    s.frame(vec![]);
+    assert!(delay(&s) <= Duration::from_millis(250), "{:?}", delay(&s));
+}
+
 #[test]
 fn translucency_costs_nothing_per_frame_and_never_forces_repaints() {
     let mut s = Shell::eight(SIZE, 1.0);

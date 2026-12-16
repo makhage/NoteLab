@@ -1024,6 +1024,13 @@ pub(crate) fn layout(s: &Swimlane, measure: &dyn Fn(&str) -> Vec2) -> Placed {
             placed.texts.push(t);
         }
     }
+    // Each line's bounds, so a label spot is tested only against the lines
+    // near it (about 1,000 labelled links made this the slow part).
+    let line_boxes: Vec<Rect> = placed
+        .lines
+        .iter()
+        .map(|l| Rect::from_points(&l.points).expand(1.0))
+        .collect();
     for (k, e) in flow.edges.iter().enumerate() {
         let (Some(own), false) = (line_of[k], e.label.is_empty()) else {
             continue;
@@ -1045,6 +1052,7 @@ pub(crate) fn layout(s: &Swimlane, measure: &dyn Fn(&str) -> Vec2) -> Placed {
         let on_lines = |r: Rect| {
             placed.lines.iter().enumerate().any(|(i, l)| {
                 i != own
+                    && line_boxes[i].intersects(r)
                     && l.points.windows(2).any(|w| {
                         (0..=6).any(|s| r.contains(w[0] + (w[1] - w[0]) * (s as f32 / 6.0)))
                     })

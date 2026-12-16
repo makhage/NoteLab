@@ -440,3 +440,53 @@ fn a_cached_save_is_a_guarded_save() {
     );
     check(&vault, &mut cache);
 }
+
+/// A reader that already holds an equal snapshot (the desktop app's own) is
+/// adopted, so only one copy is kept; a changed notebook is never adopted.
+#[test]
+fn an_equal_snapshot_is_adopted_and_kept_until_something_changes() {
+    let (dir, vault) = notebook();
+    let mut cache = ScanCache::default();
+    assert!(
+        !cache.adopt(&Arc::new(vault.snapshot().unwrap())),
+        "nothing cached yet"
+    );
+    check(&vault, &mut cache);
+    let held = Arc::new(vault.snapshot().unwrap());
+    assert!(cache.adopt(&held));
+    assert!(Arc::ptr_eq(&cache.snapshot().unwrap(), &held));
+    age(&mut cache);
+    assert!(Arc::ptr_eq(&check(&vault, &mut cache), &held));
+    // Another notebook state is not adopted, and a change replaces the copy.
+    fs::write(dir.path().join("Beta.md"), "# Beta\n\nChanged.\n").unwrap();
+    let changed = check(&vault, &mut cache);
+    assert!(!Arc::ptr_eq(&changed, &held));
+    assert!(!cache.adopt(&held));
+    assert!(changed.same_scan(&vault.snapshot().unwrap()));
+    assert!(!changed.same_scan(&held));
+}
+
+/// A cache seeded with the reader's own snapshot reads every note once but
+/// keeps that snapshot when nothing differs; a stale seed is rebuilt.
+#[test]
+fn a_seeded_cache_keeps_a_matching_snapshot_and_rebuilds_a_stale_one() {
+    let (dir, vault) = notebook();
+    let held = Arc::new(vault.snapshot().unwrap());
+    let mut cache = ScanCache::default();
+    cache.seed(held.clone());
+    assert!(Arc::ptr_eq(&check(&vault, &mut cache), &held));
+    let stats = cache.last_refresh();
+    assert_eq!(
+        (stats.notes_read, stats.rebuilt, stats.notes_parsed),
+        (3, false, 0)
+    );
+    // Seeding a filled cache does nothing.
+    cache.seed(Arc::new(vault.snapshot().unwrap()));
+    assert!(Arc::ptr_eq(&cache.snapshot().unwrap(), &held));
+    // A seed older than the files is rebuilt to match a full scan.
+    fs::write(dir.path().join("Beta.md"), "# Beta\n\nNewer.\n").unwrap();
+    let mut stale = ScanCache::default();
+    stale.seed(held.clone());
+    let fresh = check(&vault, &mut stale);
+    assert!(!Arc::ptr_eq(&fresh, &held) && stale.last_refresh().rebuilt);
+}

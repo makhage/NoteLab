@@ -252,6 +252,8 @@ pub(super) struct GraphCanvas {
     label_density: f32,
     label_memory: labels::Memory,
     always: Vec<String>,
+    /// `always` as node indices, for the data and list it was found from.
+    always_found: Option<(u64, Arc<[usize]>)>,
 }
 impl Default for GraphCanvas {
     fn default() -> Self {
@@ -310,6 +312,7 @@ impl Default for GraphCanvas {
             label_density: DEFAULT_LABEL_DENSITY,
             label_memory: Default::default(),
             always: Vec::new(),
+            always_found: None,
         }
     }
 }
@@ -531,6 +534,9 @@ impl GraphCanvas {
         // so the layout gathers by folder (or group) from its first step.
         self.data = data.clone();
         self.generation += 1;
+        // A path that was missing may exist in the new data: forget the miss
+        // (picking itself goes on).
+        self.nav.path_miss = None;
         self.key = Some(key.clone());
         self.refresh_groups(s);
         let o = self.refresh_overview(s);
@@ -1238,10 +1244,17 @@ impl GraphCanvas {
                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                     |ui| {
                         let text = match (&self.nav.path_from, self.path_now()) {
-                            (Some(from), _) => format!(
-                                "Path from {}: click another note",
-                                nav::short(&self.title_from(from), 40)
-                            ),
+                            (Some(from), _) => match &self.nav.path_miss {
+                                Some(miss) => format!(
+                                    "No path from {} to {}: click another note",
+                                    nav::short(&self.title_from(from), 30),
+                                    nav::short(&self.title_from(miss), 30)
+                                ),
+                                None => format!(
+                                    "Path from {}: click another note",
+                                    nav::short(&self.title_from(from), 40)
+                                ),
+                            },
                             (None, Some(path)) => format!(
                                 "Path: {} → {} · {} step{}",
                                 nav::short(&self.data.nodes[path[0]].title, 30),
@@ -2408,7 +2421,19 @@ impl GraphCanvas {
                 job.wrap.break_anywhere = true;
                 ui.fonts(|f| f.layout_job(job))
             };
-            let limit = (rect.width() * 0.55).clamp(140.0, 360.0);
+            let button = if open.is_some() { 92.0 } else { 0.0 };
+            // The card stops short of the minimap and the Controls panel
+            // when they reach down to its row (a small window).
+            let room = [mini, control_rect]
+                .into_iter()
+                .filter(|r| r.is_positive() && r.bottom() > rect.bottom() - 120.0)
+                .map(|r| r.left() - 8.0)
+                .fold(rect.right() - 12.0, f32::min)
+                - (rect.left() + 12.0);
+            let limit = (rect.width() * 0.55)
+                .clamp(140.0, 360.0)
+                .min(room - 24.0 - button)
+                .max(60.0);
             let title = line(&title, 13.5, ink(), limit);
             let links = line(&links, 11.5, muted(), limit);
             let path = line(
@@ -2418,7 +2443,6 @@ impl GraphCanvas {
                 (limit - links.size().x - 18.0).max(40.0),
             );
             let second = path.size().x + 18.0 + links.size().x;
-            let button = if open.is_some() { 92.0 } else { 0.0 };
             let width = title.size().x.max(second) + 24.0 + button;
             let height = title.size().y + 3.0 + path.size().y + 18.0;
             let card = Rect::from_min_size(
@@ -2557,7 +2581,7 @@ impl GraphCanvas {
             .filter(|_| self.nav.popup)
             .and_then(|f| f.ranked.get(self.nav.pick).copied());
         let mut always: Vec<usize> = path.as_ref().map(|p| p.to_vec()).unwrap_or_default();
-        always.extend(self.always.iter().filter_map(|id| self.index_of(id)));
+        always.extend_from_slice(&self.always_indices());
         let label_shapes = self.labels_pass(
             ui,
             s,
@@ -2728,6 +2752,7 @@ impl GraphCanvas {
                     self.clear_focus();
                     self.nav.path = None;
                     self.nav.path_from = Some(self.data.nodes[i].id.clone());
+                    self.nav.path_miss = None;
                 }
                 Some(8) => {
                     if let Some(from) = self.nav.path_from.take().and_then(|id| self.index_of(&id))
@@ -2897,6 +2922,26 @@ fn halo_text(shapes: &mut Vec<egui::Shape>, at: Pos2, galley: Arc<egui::Galley>,
     shapes.push(egui::Shape::galley(at, galley, color));
 }
 
+impl GraphCanvas {
+    /// The notes labelled always, as node indices. Looked up again only
+    /// when the data or the list changes, not on every frame.
+    fn always_indices(&mut self) -> Arc<[usize]> {
+        let key = nav::hash_of((self.data_key(), &self.always));
+        if let Some((k, found)) = &self.always_found {
+            if *k == key {
+                return found.clone();
+            }
+        }
+        let found: Arc<[usize]> = self
+            .always
+            .iter()
+            .filter_map(|id| self.index_of(id))
+            .collect();
+        self.always_found = Some((key, found.clone()));
+        found
+    }
+}
+
 /// The find field's placeholder (for the app-level tests).
 #[cfg(test)]
 pub(super) fn nav_hint() -> &'static str {
@@ -2929,6 +2974,14 @@ impl GraphCanvas {
             .iter()
             .max_by_key(|n| n.degree)
             .map(|n| n.title.clone())
+    }
+    /// How many links the displayed note titled `title` has.
+    pub(super) fn degree_of(&self, title: &str) -> Option<usize> {
+        self.data
+            .nodes
+            .iter()
+            .find(|n| n.title == title)
+            .map(|n| n.degree)
     }
     /// Whether the layout is still moving.
     pub(super) fn arranging(&self) -> bool {
@@ -3069,8 +3122,7 @@ impl GraphCanvas {
             .filter(|_| self.nav.focus.is_some())
             .map(|nb| (nb.incoming.len(), nb.outgoing.len()))
     }
-    /// Where the note titled `title` is drawn on screen and its mark's
-    /// radius at zoom 1 (for overlap checks).
+    /// The label text size and label density settings.
     pub(super) fn label_controls(&self) -> (f32, f32) {
         (self.label_size, self.label_density)
     }

@@ -139,10 +139,11 @@ impl Memory {
 
 /// Folder and subfolder names and where they go.
 struct Regions {
-    /// Subfolder of each node (u16::MAX: none) and their names and parents.
-    sub_of: Vec<u16>,
+    /// Subfolder names and parents, and the subfolders with an anchor,
+    /// most notes first (worked out once, not on every frame).
     sub_names: Vec<String>,
     sub_parent: Vec<u16>,
+    sub_order: Vec<usize>,
     /// Each folder's and subfolder's anchor and spread (world).
     top: Vec<Option<(Vec2, Vec2)>>,
     sub: Vec<Option<(Vec2, Vec2)>>,
@@ -1151,16 +1152,7 @@ impl GraphCanvas {
         }
         if sub_alpha >= 0.05 {
             let size = (13.0 * self.label_size * 4.0).round() / 4.0;
-            let mut order: Vec<usize> = (0..regions.sub_names.len())
-                .filter(|&k| regions.sub.get(k).copied().flatten().is_some())
-                .collect();
-            order.sort_by_key(|&k| {
-                (
-                    std::cmp::Reverse(regions.sub_of.iter().filter(|s| **s as usize == k).count()),
-                    k,
-                )
-            });
-            for k in order {
+            for &k in &regions.sub_order {
                 let Some((w, spread)) = regions.sub[k] else {
                     continue;
                 };
@@ -1241,10 +1233,21 @@ impl GraphCanvas {
             sub_names.len(),
             3,
         );
+        // Subfolders with an anchor, most notes first: one count each.
+        let mut count = vec![0usize; sub_names.len()];
+        for &k in &sub_of {
+            if let Some(c) = count.get_mut(k as usize) {
+                *c += 1;
+            }
+        }
+        let mut sub_order: Vec<usize> = (0..sub_names.len())
+            .filter(|&k| sub.get(k).copied().flatten().is_some())
+            .collect();
+        sub_order.sort_by_key(|&k| (std::cmp::Reverse(count[k]), k));
         let r = Arc::new(Regions {
-            sub_of,
             sub_names,
             sub_parent,
+            sub_order,
             top,
             sub,
         });
@@ -1869,7 +1872,8 @@ impl GraphCanvas {
     }
 
     /// The shortest path between two notes lights up (framed, every note
-    /// on it labelled).
+    /// on it labelled). When none joins them, picking goes on from `from`
+    /// and the path bar says so.
     pub(super) fn show_path(&mut self, o: &Overview, from: usize, to: usize) -> bool {
         let n = self.data.nodes.len();
         let around = |i: usize| {
@@ -1881,8 +1885,11 @@ impl GraphCanvas {
         };
         let Some(path) = gl::shortest_path(around, n, from, to) else {
             self.nav.path = None;
+            self.nav.path_from = Some(self.data.nodes[from].id.clone());
+            self.nav.path_miss = Some(self.data.nodes[to].id.clone());
             return false;
         };
+        self.nav.path_miss = None;
         self.clear_focus();
         self.remember_camera();
         self.nav.goal = Some(Goal::Nodes(path.clone()));

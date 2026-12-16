@@ -28,7 +28,9 @@ use std::sync::atomic::AtomicBool;
 
 /// Whether this build can show frosted glass.
 pub(super) const SUPPORTED: bool = cfg!(target_os = "macos");
-/// "Glass strength" when nothing was chosen.
+/// "Glass strength" when nothing was chosen (the tests' name for it; the
+/// app uses `session::clean_glass_strength`).
+#[cfg(test)]
 pub const DEFAULT_STRENGTH: f32 = crate::session::DEFAULT_GLASS;
 /// The desk's opacity at the weakest glass, and the least it may ever be.
 const MOST_ALPHA: f32 = 0.9;
@@ -96,13 +98,7 @@ pub(super) fn decide(setting: bool, supported: bool, opened_glass: bool, reduce:
 }
 
 /// A stored strength made usable: finite, 0 (subtle) to 1 (strongest).
-pub fn clean_strength(strength: f32) -> f32 {
-    if strength.is_finite() {
-        strength.clamp(0.0, 1.0)
-    } else {
-        DEFAULT_STRENGTH
-    }
-}
+pub use crate::session::clean_glass_strength as clean_strength;
 
 // ---------------------------------------------------------------- contrast
 

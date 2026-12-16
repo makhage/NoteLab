@@ -117,6 +117,10 @@ pub fn concise_text(bundle: &ContextBundle, call: u64, note: Option<&str>) -> St
         if e.granularity == "heading_fragment" {
             out.push_str(" (heading only)");
         }
+        // graph_budget slice: "(n of m sentences)" when the note was trimmed.
+        if let Some(suffix) = crate::retrieval::trimmed_suffix(e) {
+            out.push_str(&suffix);
+        }
         out.push('\n');
         out.push_str(e.text.trim_end());
         out.push_str("\n\n");
@@ -345,6 +349,15 @@ pub fn resolve(log: &RetrievalLog, snapshot: &Snapshot, handles: &[String]) -> R
         if let Some(fields) = record.as_object() {
             for (key, value) in fields {
                 entry.insert(key.clone(), value.clone());
+            }
+        }
+        // graph_budget slice: where a stale record's sentence spans are now.
+        if entry["status"] == "stale" {
+            if let Some(now) = record
+                .get("spans")
+                .and_then(|spans| crate::retrieval::current_spans(snapshot, note_id, spans))
+            {
+                entry.insert("current_spans".into(), now);
             }
         }
         records.push(Value::Object(entry));

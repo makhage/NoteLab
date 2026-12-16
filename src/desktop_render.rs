@@ -831,17 +831,23 @@ impl NoteLabApp {
     }
 
     /// The document bar's path: each folder reveals itself in the file
-    /// tree; the file name ends it.
+    /// tree; the file name ends it. The path fits the room the bar leaves
+    /// it: the folders nearest the note stay, the rest fold into "…".
     pub(super) fn breadcrumb(&mut self, ui: &mut egui::Ui, path: &str, dirty: bool) {
+        // The view switch and the note's actions sit just to the right: a
+        // long path must never paint over them.
+        let clip = ui.clip_rect().intersect(ui.max_rect());
+        ui.set_clip_rect(clip);
         let parts: Vec<&str> = path.split('/').collect();
         let (folders, name) = parts.split_at(parts.len().saturating_sub(1));
+        let name = name.first().copied().unwrap_or(path);
         let mut reveal = None;
         ui.spacing_mut().item_spacing.x = 2.0;
-        for (i, folder) in folders.iter().enumerate().take(12) {
-            let full = folders[..=i].join("/");
+        let shown = crumb_start(ui, folders, name);
+        let mut crumb = |ui: &mut egui::Ui, text: &str, full: String| {
             let response = ui
                 .add(
-                    egui::Button::new(RichText::new(*folder).size(12.5).color(muted()))
+                    egui::Button::new(RichText::new(text).size(12.5).color(muted()))
                         .frame(false)
                         .small(),
                 )
@@ -853,8 +859,14 @@ impl NoteLabApp {
                 reveal = Some(full);
             }
             ui.label(RichText::new("›").size(12.5).color(muted()));
+        };
+        if shown > 0 {
+            // The folded folders: "…" reveals the deepest of them.
+            crumb(ui, "…", folders[..shown].join("/"));
         }
-        let name = name.first().copied().unwrap_or(path);
+        for (i, folder) in folders.iter().enumerate().skip(shown) {
+            crumb(ui, folder, folders[..=i].join("/"));
+        }
         ui.add(egui::Label::new(RichText::new(name).size(12.5).color(muted())).truncate())
             .on_hover_text(if dirty {
                 format!("{path}\nUnsaved writing")
@@ -1155,6 +1167,40 @@ impl NoteLabApp {
             self.open_canvas(&ctx, &p);
         }
     }
+}
+
+/// The first folder the breadcrumb shows by name: the folders nearest the
+/// note that fit beside a readable start of its file name (at most 12).
+/// Folders before it fold into one "…". Widths are measured generously,
+/// and the bar clips the path as well, so it can never run under the
+/// controls beside it.
+pub(super) fn crumb_start(ui: &egui::Ui, folders: &[&str], name: &str) -> usize {
+    let font = egui::FontId::proportional(12.5);
+    let width = |text: &str| {
+        ui.fonts(|f| {
+            f.layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
+                .size()
+                .x
+        })
+    };
+    let gap = ui.spacing().item_spacing.x;
+    let pad = 2.0 * ui.spacing().button_padding.x;
+    let separator = width("›") + gap;
+    // One folder: its button, a gap, then the separator after it.
+    let crumb = |text: &str| width(text) + pad + gap + separator;
+    let mut room = ui.available_width() - (width(name).min(120.0) + gap);
+    let mut start = folders.len();
+    while start > 0 && folders.len() - start < 12 {
+        let next = crumb(folders[start - 1]);
+        // Any folder still hidden needs the "…" in front.
+        let fold = if start > 1 { crumb("…") } else { 0.0 };
+        if next + fold > room {
+            break;
+        }
+        room -= next;
+        start -= 1;
+    }
+    start
 }
 
 /// Whether an embed names a canvas board.

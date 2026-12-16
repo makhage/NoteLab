@@ -460,7 +460,20 @@ impl NoteLabApp {
                     .unwrap_or(&b.path)
                     .trim_end_matches(".canvas")
                     .to_owned();
-                ui.label(RichText::new(name).size(17.0).color(ink()));
+                // A long name is shortened; the buttons wrap onto more rows
+                // in a narrow window instead of running over the name.
+                let room = (ui.available_width() * 0.35).max(90.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(room, 24.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(&name).size(17.0).color(ink()))
+                                .truncate(),
+                        )
+                        .on_hover_text(&b.path);
+                    },
+                );
                 ui.label(
                     RichText::new(if b.saving || b.dirty {
                         "Saving…"
@@ -470,59 +483,65 @@ impl NoteLabApp {
                     .size(12.0)
                     .color(muted()),
                 );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_space(12.0);
-                    if chrome::icon_button(ui, chrome::Icon::Close, "Close the canvas").clicked() {
-                        close = true;
-                    }
-                    if ui
-                        .add(Action::new("Fit").role(Role::Quiet).small())
-                        .clicked()
-                    {
-                        b.fitted = false;
-                    }
-                    // Workflow slice: read-only, export, groups, arranging.
-                    if ui
-                        .add(
-                            Action::new("Read-only")
-                                .role(Role::Quiet)
-                                .small()
-                                .toggle(b.read_only)
-                                .tooltip("Look around without changing the board (this session)"),
-                        )
-                        .clicked()
-                    {
-                        b.read_only = !b.read_only;
-                        b.editing = None;
-                        b.connecting = None;
-                    }
-                    ui.menu_button("More", |ui| {
-                        ui.set_min_width(190.0);
+                ui.with_layout(
+                    egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),
+                    |ui| {
+                        ui.add_space(12.0);
+                        if chrome::icon_button(ui, chrome::Icon::Close, "Close the canvas")
+                            .clicked()
+                        {
+                            close = true;
+                        }
                         if ui
-                            .add_enabled(
-                                !b.canvas.nodes.is_empty(),
-                                egui::Button::new("Export as image (PNG)"),
+                            .add(Action::new("Fit").role(Role::Quiet).small())
+                            .clicked()
+                        {
+                            b.fitted = false;
+                        }
+                        // Workflow slice: read-only, export, groups, arranging.
+                        if ui
+                            .add(
+                                Action::new("Read-only")
+                                    .role(Role::Quiet)
+                                    .small()
+                                    .toggle(b.read_only)
+                                    .tooltip(
+                                        "Look around without changing the board (this session)",
+                                    ),
                             )
                             .clicked()
                         {
-                            export = true;
-                            ui.close_menu();
+                            b.read_only = !b.read_only;
+                            b.editing = None;
+                            b.connecting = None;
                         }
-                        if ui.button("Jump to group…").clicked() {
-                            jump = true;
-                            ui.close_menu();
+                        ui.menu_button("More", |ui| {
+                            ui.set_min_width(190.0);
+                            if ui
+                                .add_enabled(
+                                    !b.canvas.nodes.is_empty(),
+                                    egui::Button::new("Export as image (PNG)"),
+                                )
+                                .clicked()
+                            {
+                                export = true;
+                                ui.close_menu();
+                            }
+                            if ui.button("Jump to group…").clicked() {
+                                jump = true;
+                                ui.close_menu();
+                            }
+                        });
+                        more::arrange_menu(ui, &mut b, now);
+                        let has = b.selected.is_some() && !b.read_only;
+                        let any = has || (!b.selection.is_empty() && !b.read_only);
+                        if ui
+                            .add_enabled(any, Action::new("Delete").role(Role::Quiet).small())
+                            .clicked()
+                        {
+                            b.delete_selection(now);
                         }
-                    });
-                    more::arrange_menu(ui, &mut b, now);
-                    let has = b.selected.is_some() && !b.read_only;
-                    let any = has || (!b.selection.is_empty() && !b.read_only);
-                    if ui
-                        .add_enabled(any, Action::new("Delete").role(Role::Quiet).small())
-                        .clicked()
-                    {
-                        b.delete_selection(now);
-                    }
-                    if ui
+                        if ui
                     .add_enabled(
                         any,
                         Action::new("Group selection")
@@ -536,50 +555,51 @@ impl NoteLabApp {
                 {
                     b.group_selection(now);
                 }
-                    if ui
-                        .add_enabled(
-                            has,
-                            Action::new(if b.connecting.is_some() {
-                                "Click a card…"
+                        if ui
+                            .add_enabled(
+                                has,
+                                Action::new(if b.connecting.is_some() {
+                                    "Click a card…"
+                                } else {
+                                    "Connect"
+                                })
+                                .role(Role::Quiet)
+                                .small()
+                                .tooltip("Then click the card to connect to"),
+                            )
+                            .clicked()
+                        {
+                            b.connecting = if b.connecting.is_some() {
+                                None
                             } else {
-                                "Connect"
-                            })
-                            .role(Role::Quiet)
-                            .small()
-                            .tooltip("Then click the card to connect to"),
-                        )
-                        .clicked()
-                    {
-                        b.connecting = if b.connecting.is_some() {
-                            None
-                        } else {
-                            b.selected.clone()
-                        };
-                    }
-                    if ui
-                        .add_enabled(
-                            !b.read_only,
-                            Action::new("Note card…").role(Role::Quiet).small(),
-                        )
-                        .clicked()
-                    {
-                        b.choosing_note = true;
-                        self.query.clear();
-                        self.search_revision.clear();
-                        self.show_search();
-                    }
-                    if ui
-                        .add_enabled(
-                            !b.read_only,
-                            Action::new("Text card").role(Role::Quiet).small(),
-                        )
-                        .clicked()
-                    {
-                        let at = -b.offset / b.zoom;
-                        let id = b.add_card(at, "text", now);
-                        b.editing = Some(id);
-                    }
-                });
+                                b.selected.clone()
+                            };
+                        }
+                        if ui
+                            .add_enabled(
+                                !b.read_only,
+                                Action::new("Note card…").role(Role::Quiet).small(),
+                            )
+                            .clicked()
+                        {
+                            b.choosing_note = true;
+                            self.query.clear();
+                            self.search_revision.clear();
+                            self.show_search();
+                        }
+                        if ui
+                            .add_enabled(
+                                !b.read_only,
+                                Action::new("Text card").role(Role::Quiet).small(),
+                            )
+                            .clicked()
+                        {
+                            let at = -b.offset / b.zoom;
+                            let id = b.add_card(at, "text", now);
+                            b.editing = Some(id);
+                        }
+                    },
+                );
             });
             ui.add_space(6.0);
         }

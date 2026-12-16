@@ -121,10 +121,13 @@ impl NoteLabApp {
             .corner_radius(8)
             .inner_margin(egui::Margin::symmetric(10, 6))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
+                // A narrow column wraps the bar onto more rows rather than
+                // drawing its buttons over each other.
+                let field_width = (ui.available_width() * 0.45).clamp(120.0, 220.0);
+                ui.horizontal_wrapped(|ui| {
                     let field = ui.add(
                         chrome::text_field(&mut find.query, "Find in this note")
-                            .desired_width(220.0)
+                            .desired_width(field_width)
                             .id_salt("find_query"),
                     );
                     if find.focus {
@@ -191,6 +194,11 @@ impl NoteLabApp {
                     {
                         select_all = true;
                     }
+                    // Replace… and close keep to the right, on a row of their
+                    // own when this one is full.
+                    if ui.available_width() < 130.0 {
+                        ui.end_row();
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         close =
                             chrome::icon_button(ui, chrome::Icon::Close, "Close find").clicked();
@@ -208,11 +216,11 @@ impl NoteLabApp {
                     });
                 });
                 if find.replace {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         typing_here |= ui
                             .add(
                                 chrome::text_field(&mut find.replacement, "Replace with")
-                                    .desired_width(220.0)
+                                    .desired_width(field_width)
                                     .id_salt("find_replacement"),
                             )
                             .has_focus();
