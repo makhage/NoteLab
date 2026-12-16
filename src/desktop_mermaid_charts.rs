@@ -12,6 +12,9 @@ use std::collections::HashMap;
 use std::f32::consts::TAU;
 
 const MARGIN: f32 = 16.0;
+/// The largest Sankey flow or treemap value: sums of hundreds of them stay
+/// finite even in f32.
+pub(crate) const MAX_VALUE: f64 = 1e30;
 
 fn number(text: &str) -> Option<f64> {
     let v: f64 = text.trim().parse().ok()?;
@@ -916,8 +919,11 @@ pub(crate) fn layout_xy(x: &XyChart, measure: &dyn Fn(&str) -> Vec2) -> Placed {
     let (lo, hi) = match x.y_range {
         Some((a, b)) => (a.min(b), a.max(b)),
         None if dmin.is_finite() => {
+            // From zero to the data, with room above the highest value;
+            // all-negative data hangs from zero.
             let lo = dmin.min(0.0);
-            let hi = if dmax > lo { dmax * 1.05 } else { lo + 1.0 };
+            let hi = dmax.max(0.0) * 1.05;
+            let hi = if hi > lo { hi } else { lo + 1.0 };
             (lo, hi)
         }
         None => (0.0, 1.0),
@@ -1389,6 +1395,10 @@ pub(crate) fn parse_sankey(lines: &[(usize, &str)]) -> Result<Sankey, ParseError
         };
         if v < 0.0 {
             return fail(no, "a flow's value cannot be negative");
+        }
+        // Sums of flows are drawn in f32: keep them finite.
+        if v > MAX_VALUE {
+            return fail(no, "a flow's value is at most 1e30");
         }
         let (a, b) = (f[0].trim(), f[1].trim());
         if a.is_empty() || b.is_empty() {

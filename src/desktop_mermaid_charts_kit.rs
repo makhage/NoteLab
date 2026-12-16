@@ -90,10 +90,12 @@ pub(crate) fn number(text: &str) -> Option<f64> {
 pub(crate) fn split_list(text: &str, sep: char) -> Vec<&str> {
     let mut out = Vec::new();
     let (mut depth, mut quote, mut start) = (0i32, None::<char>, 0);
+    let mut prev = None;
     for (i, c) in text.char_indices() {
+        let before = std::mem::replace(&mut prev, Some(c));
         match c {
             '"' | '\'' if quote == Some(c) => quote = None,
-            '"' | '\'' if quote.is_none() => quote = Some(c),
+            '"' | '\'' if quote.is_none() && super::opens_quote(before, c) => quote = Some(c),
             '[' | '(' | '{' if quote.is_none() => depth += 1,
             ']' | ')' | '}' if quote.is_none() => depth -= 1,
             c if c == sep && quote.is_none() && depth <= 0 => {
@@ -113,10 +115,12 @@ pub(crate) fn split_list(text: &str, sep: char) -> Vec<&str> {
 /// The byte index of `needle` in `text` outside quotes, if any.
 pub(crate) fn find_outside(text: &str, needle: &str) -> Option<usize> {
     let mut quote = None::<char>;
+    let mut prev = None;
     for (i, c) in text.char_indices() {
+        let before = std::mem::replace(&mut prev, Some(c));
         match c {
             '"' | '\'' if quote == Some(c) => quote = None,
-            '"' | '\'' if quote.is_none() => quote = Some(c),
+            '"' | '\'' if quote.is_none() && super::opens_quote(before, c) => quote = Some(c),
             _ if quote.is_none() && text[i..].starts_with(needle) => return Some(i),
             _ => {}
         }

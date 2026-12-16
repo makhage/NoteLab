@@ -59,8 +59,9 @@ pub(crate) struct TreeView {
 const BRANCHES: [char; 4] = ['├', '└', '┣', '┗'];
 const TRUNKS: [char; 2] = ['│', '┃'];
 
-/// The column a line's item starts at (a branch glyph's column with
-/// box-drawing) and the text after it.
+/// The column a line's item starts at and the text after it. With
+/// box-drawing the item sits just right of its branch glyph, so in pasted
+/// `tree` output the root line above (column 0) is its parent.
 fn level(line: &str) -> (usize, &str, bool) {
     let mut col = 0usize;
     for (i, c) in line.char_indices() {
@@ -72,7 +73,7 @@ fn level(line: &str) -> (usize, &str, bool) {
             let rest = line[i + c.len_utf8()..]
                 .trim_start_matches(['─', '━', '-'])
                 .trim_start();
-            return (col, rest, true);
+            return (col + 1, rest, true);
         } else {
             return (col, &line[i..], false);
         }
@@ -186,7 +187,6 @@ pub(crate) fn parse(lines: &[(usize, &str)]) -> Result<TreeView, ParseError> {
         if t.items.len() >= MAX_NODES {
             break;
         }
-        t.boxed |= branch;
         while stack.last().is_some_and(|&(d, _)| d >= col) {
             stack.pop();
         }
@@ -197,6 +197,9 @@ pub(crate) fn parse(lines: &[(usize, &str)]) -> Result<TreeView, ParseError> {
             }
             parent = t.items[p].parent;
         }
+        // The top level hangs from a trunk only when it is drawn with
+        // branches itself (not under a root line, as `tree` prints it).
+        t.boxed |= branch && parent.is_none();
         let depth = parent.map_or(0, |p| t.items[p].depth + 1);
         let (label, class, icon, description) = item_text(text);
         let dir = label.ends_with('/');

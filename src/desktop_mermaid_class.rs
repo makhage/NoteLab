@@ -71,16 +71,34 @@ pub(crate) struct Class {
     pub notes: Vec<Note>,
 }
 
-/// `~T~` generics as `<T>`.
+/// `~T~` generics as `<T>`, nested too: `List~List~int~~` is
+/// `List<List<int>>` and `Map~K, List~?~~` is `Map<K, List<?>>`.
+///
+/// A `~` outside any generic opens one; inside, a `~` before another `~`,
+/// a space, a separator or the end closes. Between two words
+/// (`List~List`, `int~items`) it opens only if enough `~` follow to close
+/// everything again, so `List~int~items` stays `List<int>items`.
 fn generics(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut left = chars.iter().filter(|&&c| c == '~').count();
     let mut out = String::with_capacity(text.len());
-    let mut open = false;
-    for c in text.chars() {
-        if c == '~' {
-            out.push(if open { '>' } else { '<' });
-            open = !open;
-        } else {
+    let mut depth = 0usize;
+    for (i, &c) in chars.iter().enumerate() {
+        if c != '~' {
             out.push(c);
+            continue;
+        }
+        left -= 1;
+        let closes = chars
+            .get(i + 1)
+            .is_none_or(|n| *n == '~' || n.is_whitespace() || matches!(n, ',' | ')' | ':' | ';'));
+        let open = depth == 0 || (!closes && left >= depth + 1 && (left - (depth + 1)) % 2 == 0);
+        if open {
+            out.push('<');
+            depth += 1;
+        } else {
+            out.push('>');
+            depth -= 1;
         }
     }
     out
@@ -278,12 +296,19 @@ fn operator(head: &str) -> Option<(usize, usize, Mark, Mark, bool)> {
     None
 }
 
-/// The part before a `:` outside quotes, and the rest.
+/// The part before a `:` outside quotes, and the rest. A `:::class` is
+/// part of a name, not a label's colon.
 pub(crate) fn split_label(line: &str) -> (&str, Option<&str>) {
     let mut quote = false;
+    let mut skip = 0;
     for (i, c) in line.char_indices() {
+        if skip > 0 {
+            skip -= 1;
+            continue;
+        }
         match c {
             '"' => quote = !quote,
+            ':' if !quote && line[i..].starts_with(":::") => skip = 2,
             ':' if !quote => return (&line[..i], Some(&line[i + 1..])),
             _ => {}
         }

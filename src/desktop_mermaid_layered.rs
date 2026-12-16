@@ -508,7 +508,14 @@ fn crossings(layers: &[Vec<usize>], down: &[Vec<usize>], at: &[usize]) -> usize 
             }
         }
         pairs.sort_unstable();
-        let n = layers[r + 1].len();
+        // Past the placeholder limit an edge may skip ranks, so its end's
+        // position can belong to a longer rank than the next one.
+        let n = pairs
+            .iter()
+            .map(|&(_, q)| q + 1)
+            .max()
+            .unwrap_or(0)
+            .max(layers[r + 1].len());
         let mut bit = vec![0usize; n + 2];
         for (i, &(_, q)) in pairs.iter().enumerate() {
             let mut s = 0;

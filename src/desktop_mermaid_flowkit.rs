@@ -84,11 +84,13 @@ pub(crate) fn matching_brace(s: &str, open: usize) -> Option<usize> {
 pub(crate) fn meta_pairs(inner: &str) -> Vec<(String, String)> {
     let mut parts = Vec::new();
     let (mut depth, mut quote, mut start) = (0i32, None::<char>, 0usize);
+    let mut prev = None;
     for (i, c) in inner.char_indices() {
+        let before = std::mem::replace(&mut prev, Some(c));
         match (quote, c) {
             (Some(q), c) if c == q => quote = None,
             (Some(_), _) => {}
-            (None, '"' | '\'') => quote = Some(c),
+            (None, '"' | '\'') if super::opens_quote(before, c) => quote = Some(c),
             (None, '[' | '{' | '(') => depth += 1,
             (None, ']' | '}' | ')') => depth -= 1,
             (None, ',' | '\n') if depth <= 0 => {

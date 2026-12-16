@@ -94,6 +94,10 @@ pub(super) mod curves;
 // fin2: installed faces a `fontFamily` names, measured for exports.
 #[path = "desktop_mermaid_typefaces.rs"]
 pub(super) mod typefaces;
+// November 2026 bug review: one regression test per fix.
+#[cfg(test)]
+#[path = "desktop_mermaid_review_tests.rs"]
+mod review_tests;
 // mm-polish: the flowchart shape catalogue.
 #[path = "desktop_mermaid_shapes.rs"]
 pub(super) mod shapes;
@@ -305,7 +309,8 @@ pub(super) fn parse_outline(text: &str) -> Outline {
                     .take(2)
                     .collect();
                 out.dash = match nums.as_slice() {
-                    [a] if *a > 0.0 => Some((*a, *a)),
+                    // Tiny dashes would take millions of steps to draw.
+                    [a] if *a > 0.0 => Some((a.max(0.5), a.max(0.5))),
                     [a, b] if *a + *b > 0.0 => Some((a.max(0.5), b.max(0.5))),
                     _ => None,
                 };
@@ -645,6 +650,12 @@ pub(super) fn quote(text: &str) -> String {
     } else {
         short
     }
+}
+/// Whether `c` opens a quoted string, `prev` being the character before
+/// it: `"` always; `'` only at the start of a word, so the apostrophe in
+/// `Bob's` is text, not an unclosed quote.
+pub(super) fn opens_quote(prev: Option<char>, c: char) -> bool {
+    c == '"' || (c == '\'' && !prev.is_some_and(char::is_alphanumeric))
 }
 
 // ---------------------------------------------------------------- reading
@@ -1735,10 +1746,12 @@ fn parse_flow(lines: &[(usize, &str)], dir: Dir) -> Result<Flow, ParseError> {
                     let folded = after
                         .split_once("@{")
                         .is_some_and(|(_, v)| v.contains("collapsed"));
-                    if folded && p.flow.groups.len() < MAX_GROUPS {
-                        p.collapsed.push(p.flow.groups.len());
-                    }
                     if p.flow.groups.len() < MAX_GROUPS && p.stack.len() < MAX_DEPTH {
+                        // Folded only if the group is really made (not one
+                        // past the limits, whose index a sibling would take).
+                        if folded {
+                            p.collapsed.push(p.flow.groups.len());
+                        }
                         p.flow.groups.push(Group {
                             title,
                             parent: p.stack.iter().rev().copied().find(|&g| g != usize::MAX),
@@ -1785,12 +1798,15 @@ fn parse_flow(lines: &[(usize, &str)], dir: Dir) -> Result<Flow, ParseError> {
                 }
                 "class" => {
                     if let Some((ids, names)) = after.rsplit_once(char::is_whitespace) {
-                        for id in ids.split(',') {
+                        // Stop once full: a long statement is not read
+                        // id by name to the end.
+                        'ids: for id in ids.split(',') {
                             for name in names.split(',') {
-                                if p.class_of.len() < 4 * MAX_NODES {
-                                    p.class_of
-                                        .push((id.trim().to_owned(), name.trim().to_owned()));
+                                if p.class_of.len() >= 4 * MAX_NODES {
+                                    break 'ids;
                                 }
+                                p.class_of
+                                    .push((id.trim().to_owned(), name.trim().to_owned()));
                             }
                         }
                     }

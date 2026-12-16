@@ -95,11 +95,13 @@ fn data_rows(inner: &str) -> Vec<String> {
         let mut quote = None::<char>;
         let mut start = 0;
         let mut parts = Vec::new();
+        let mut prev = None;
         for (i, c) in line.char_indices() {
+            let before = std::mem::replace(&mut prev, Some(c));
             match (quote, c) {
                 (Some(q), c) if c == q => quote = None,
                 (Some(_), _) => {}
-                (None, '"' | '\'') => quote = Some(c),
+                (None, '"' | '\'') if super::opens_quote(before, c) => quote = Some(c),
                 (None, '{' | '[') => depth += 1,
                 (None, '}' | ']') => depth -= 1,
                 (None, ',') if depth <= 0 => {
@@ -188,7 +190,10 @@ pub(crate) fn parse(lines: &[(usize, &str)]) -> Result<EventModel, ParseError> {
     }
     for (f, no, name) in refs {
         match blocks.get(&name) {
-            Some(rows) => frames[f].data.extend(rows.iter().cloned()),
+            Some(rows) => {
+                let room = MAX_FRAME_ROWS.saturating_sub(frames[f].data.len());
+                frames[f].data.extend(rows.iter().take(room).cloned());
+            }
             None => return fail(no, format!("there is no data block `{name}`")),
         }
     }
@@ -281,7 +286,8 @@ fn frame(
             r = t[end + 1..].trim_start();
         } else if r.starts_with('{') {
             let end = matching_brace(r, 0).ok_or("the inline data is never closed with `}`")?;
-            data.extend(data_rows(&r[1..end]));
+            let room = MAX_FRAME_ROWS.saturating_sub(data.len());
+            data.extend(data_rows(&r[1..end]).into_iter().take(room));
             r = r[end + 1..].trim_start();
         } else if let Some(t) = r.strip_prefix("[[") {
             let end = t.find("]]").ok_or("`[[` is never closed with `]]`")?;
@@ -329,6 +335,10 @@ fn frame(
         lane: 0,
     })
 }
+
+/// Data rows one frame shows, however many blocks and inline sets it names
+/// (each holds at most 12): two full blocks.
+const MAX_FRAME_ROWS: usize = 24;
 
 // ---------------------------------------------------------------- layout
 

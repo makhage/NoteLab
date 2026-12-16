@@ -278,7 +278,11 @@ pub(crate) fn parse(lines: &[(usize, &str)]) -> Result<Gantt, ParseError> {
                 if n <= 0 || unit == 0 {
                     return fail(no, "`tickInterval` is a number and a unit, such as 1week");
                 }
-                g.tick = Some((n * unit).min(3650 * DAY));
+                // At most ten years; a count too large to multiply is that.
+                g.tick = Some(
+                    n.checked_mul(unit)
+                        .map_or(3650 * DAY, |t| t.min(3650 * DAY)),
+                );
                 continue;
             }
             "excludes" => {
@@ -642,7 +646,11 @@ fn ticks_from(t0: i64, t1: i64, step: i64, week_start: i64) -> Vec<i64> {
             m += months;
             while m > 12 {
                 m -= 12;
-                y += 1;
+                // No ticks past the last year a date can hold.
+                let Some(next) = y.checked_add(1) else {
+                    return out;
+                };
+                y = next;
             }
         }
         return out;

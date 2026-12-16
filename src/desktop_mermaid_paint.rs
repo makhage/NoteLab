@@ -874,8 +874,9 @@ pub(crate) fn primitives_styled(
     };
     let with_dash = |(i, s): (usize, &PlacedShape)| {
         let mut p = shape(s);
-        if let Some(d) = shape_dash.get(&i) {
-            p.dash = Some(*d);
+        if let Some(&(on, off)) = shape_dash.get(&i) {
+            // As lines' dashes are: a drawable length, never a hang.
+            p.dash = Some((on.clamp(0.5, 60.0), off.clamp(0.5, 60.0)));
             p.dashed = true;
         }
         p

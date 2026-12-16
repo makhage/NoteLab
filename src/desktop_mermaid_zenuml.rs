@@ -967,15 +967,17 @@ fn lower(z: Z) -> ZenUml {
             Ev::Deact(p) => seq.events.push(Event::Deactivate(p + shift)),
             Ev::Ref(span, title) => {
                 flush(&mut pending, &mut seq, k);
-                if seq.items.len() >= MAX_ITEMS || seq.frames.len() >= MAX_ITEMS {
+                // A `ref` needs a participant to stand over.
+                if count == 0 || seq.items.len() >= MAX_ITEMS || seq.frames.len() >= MAX_ITEMS {
                     continue;
                 }
                 let ps: Vec<usize> = span
                     .iter()
                     .map(|p| match p {
                         Some(i) => i + shift,
-                        None => shift.min(count - 1),
+                        None => shift,
                     })
+                    .map(|p| p.min(count - 1))
                     .collect();
                 let (lo, hi) = (
                     ps.iter().copied().min().unwrap_or(0),

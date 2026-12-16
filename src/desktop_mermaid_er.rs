@@ -186,15 +186,18 @@ fn er_operator(head: &str) -> Option<(usize, usize, Card, Card, bool)> {
         if quote || i < 2 || i + 4 > b.len() {
             continue;
         }
-        let line = &head.get(i..i + 2)?;
-        if *line != "--" && *line != ".." {
+        // Inside a multi-byte character (an accented name): not here.
+        let Some(line) = head.get(i..i + 2) else {
+            continue;
+        };
+        if line != "--" && line != ".." {
             continue;
         }
         let (Some(l), Some(r)) = (head.get(i - 2..i), head.get(i + 2..i + 4)) else {
             continue;
         };
         if let (Some(a), Some(z)) = (left_card(l), right_card(r)) {
-            return Some((i - 2, i + 4, a, z, *line == "--"));
+            return Some((i - 2, i + 4, a, z, line == "--"));
         }
     }
     None

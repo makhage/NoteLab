@@ -781,6 +781,9 @@ pub(crate) fn parse(kind: &str, lines: &[(usize, &str)]) -> Result<C4, ParseErro
     let mut stack: Vec<(usize, usize)> = Vec::new();
     // A boundary whose `{` may come on the next line.
     let mut waiting: Option<(usize, usize)> = None;
+    // A deployment node written without `{`: a box of its own (element
+    // index, alignment), unless the next line opens it with `{`.
+    let mut node_waiting: Option<(usize, Align)> = None;
     // Relationships, hints and styles name aliases that may come later.
     let mut pending_rels: Vec<(usize, String, String, Rel)> = Vec::new();
     let mut pending_lays: Vec<(usize, String, String, LayKind)> = Vec::new();
@@ -802,6 +805,35 @@ pub(crate) fn parse(kind: &str, lines: &[(usize, &str)]) -> Result<C4, ParseErro
             continue;
         }
         if t.starts_with('{') {
+            // `Deployment_Node(…)` then `{` on the next line: the box
+            // drawn for it becomes the node's boundary.
+            if let Some((e, align)) = node_waiting.take() {
+                if waiting.is_none() && c.boundaries.len() >= MAX_BOUNDARIES {
+                    return fail(
+                        no,
+                        format!("a C4 diagram holds at most {MAX_BOUNDARIES} boundaries"),
+                    );
+                }
+                if waiting.is_none() && e + 1 == c.elements.len() {
+                    let el = c.elements.pop().expect("the node's box");
+                    let b = c.boundaries.len();
+                    if matches!(aliases.get(&el.alias), Some(CEnd::Element(i)) if *i == e) {
+                        aliases.insert(el.alias.clone(), CEnd::Boundary(b));
+                    }
+                    c.boundaries.push(Boundary {
+                        alias: el.alias,
+                        label: el.label,
+                        kind: el.techn,
+                        descr: el.descr,
+                        node: true,
+                        align,
+                        parent: el.parent,
+                        style: el.style,
+                        tags: el.tags,
+                    });
+                    waiting = Some((b, no));
+                }
+            }
             let Some((b, _)) = waiting.take() else {
                 return fail(no, "this `{` opens no boundary");
             };
@@ -816,6 +848,7 @@ pub(crate) fn parse(kind: &str, lines: &[(usize, &str)]) -> Result<C4, ParseErro
         }
         // A boundary written with no braces stays empty.
         waiting = None;
+        node_waiting = None;
         // Closing braces, possibly several.
         let mut closed = false;
         while let Some(rest) = t.strip_prefix('}') {
@@ -848,6 +881,17 @@ pub(crate) fn parse(kind: &str, lines: &[(usize, &str)]) -> Result<C4, ParseErro
         };
         let opens = after.starts_with('{');
         let parent = stack.last().map(|&(b, _)| b);
+        // `System(s, "Core") }`: braces after the statement close
+        // boundaries once it is placed in the one it was written in.
+        if !opens {
+            let mut tail = after.trim_start();
+            while let Some(rest) = tail.strip_prefix('}') {
+                if stack.pop().is_none() {
+                    return fail(no, "this `}` closes no boundary");
+                }
+                tail = rest.trim_start();
+            }
+        }
         let alias_of = |a: &HashMap<String, String>| -> Result<String, ParseError> {
             match a.get("alias").filter(|s| !s.trim().is_empty()) {
                 Some(s) => Ok(s.trim().to_owned()),
@@ -913,14 +957,19 @@ pub(crate) fn parse(kind: &str, lines: &[(usize, &str)]) -> Result<C4, ParseErro
             let descr = a.get("descr").cloned().unwrap_or_default();
             let mut style = style_from(&a);
             style.kind_text = None;
-            if node && !opens {
-                // A deployment node with no members: a box of its own.
-                if c.elements.len() >= MAX_NODES {
+            // A deployment node with no members: a box of its own. With no
+            // room left for boxes it is a boundary (its `{` may follow on
+            // the next line, as written in one line it would be).
+            if node && !opens && c.elements.len() >= MAX_NODES {
+                if c.boundaries.len() >= MAX_BOUNDARIES {
+                    // No room for either: left out, as before.
                     continue;
                 }
+            } else if node && !opens {
                 aliases
                     .entry(alias.clone())
                     .or_insert(CEnd::Element(c.elements.len()));
+                node_waiting = Some((c.elements.len(), align));
                 c.elements.push(Element {
                     alias,
                     label,

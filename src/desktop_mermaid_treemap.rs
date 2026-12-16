@@ -367,10 +367,15 @@ fn node_line(t: &str) -> Result<(String, Option<f64>, Option<String>), String> {
         None => (rest, None),
     };
     let value = match rest.strip_prefix(':') {
-        Some(v) if !v.trim().is_empty() => Some(
-            number(v.trim().trim_end_matches(';'))
-                .ok_or_else(|| format!("`{}` is not a number", quote(v)))?,
-        ),
+        Some(v) if !v.trim().is_empty() => {
+            let n = number(v.trim().trim_end_matches(';'))
+                .ok_or_else(|| format!("`{}` is not a number", quote(v)))?;
+            // Section totals must stay finite.
+            if n.abs() > super::charts::MAX_VALUE {
+                return Err("a value is at most 1e30".into());
+            }
+            Some(n)
+        }
         Some(_) => None,
         None if rest.is_empty() => None,
         None => {

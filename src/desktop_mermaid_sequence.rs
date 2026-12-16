@@ -1556,7 +1556,8 @@ pub(crate) fn configure(s: &mut Sequence, cfg: &super::config::Config) {
                 if number.is_none() {
                     *number = Some(n);
                 }
-                n = number.map_or(n, |k| k + 1);
+                // Numbers stop at the largest rather than wrapping to 0.
+                n = number.map_or(n, |k| k.saturating_add(1));
             }
         }
     }

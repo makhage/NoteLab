@@ -170,9 +170,11 @@ pub(crate) fn read_front_matter(lines: &[&str], cfg: &mut Config) {
 /// Where a YAML key's colon is (outside quotes).
 fn key_colon(t: &str) -> Option<usize> {
     let mut quote = None;
+    let mut prev = None;
     for (i, c) in t.char_indices() {
+        let before = std::mem::replace(&mut prev, Some(c));
         match (quote, c) {
-            (None, '"' | '\'') => quote = Some(c),
+            (None, '"' | '\'') if super::opens_quote(before, c) => quote = Some(c),
             (Some(q), c) if c == q => quote = None,
             (None, ':') => {
                 let next = t[i + 1..].chars().next();

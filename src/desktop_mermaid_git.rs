@@ -283,7 +283,14 @@ pub(crate) fn parse(header: &str, lines: &[(usize, &str)]) -> Result<Git, ParseE
                 let tags: Vec<(String, String)> =
                     a.into_iter().filter(|(k, _)| k == "tag").collect();
                 let mut attrs = tags;
-                attrs.push(("id".into(), format!("{src}'")));
+                // The same commit may be picked onto several branches.
+                let mut id = format!("{src}'");
+                let mut k = 2;
+                while ids.contains_key(&id) {
+                    id = format!("{src}'{k}");
+                    k += 1;
+                }
+                attrs.push(("id".into(), id));
                 let parents = heads[current].into_iter().collect();
                 add(
                     &mut g,

@@ -340,9 +340,10 @@ pub(crate) fn parse(lines: &[(usize, &str)]) -> Result<State, ParseError> {
         }
         if let Some(at) = st.find("-->") {
             let from = &st[..at];
-            let (to, label) = match st[at + 3..].split_once(':') {
-                Some((t, l)) => (t, clean_label(l)),
-                None => (&st[at + 3..], String::new()),
+            // `B:::class : label`: the label's colon is not the class's.
+            let (to, label) = match super::class::split_label(&st[at + 3..]) {
+                (t, Some(l)) => (t, clean_label(l)),
+                (t, None) => (t, String::new()),
             };
             if from.trim().is_empty() || to.trim().is_empty() {
                 return fail(no, "a transition needs a state on both sides of `-->`");

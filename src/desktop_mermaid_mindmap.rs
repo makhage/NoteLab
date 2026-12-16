@@ -66,6 +66,35 @@ fn node_text(t: &str) -> (String, MShape) {
     (super::wrap(&clean_label(t), wrap_at()), MShape::Plain)
 }
 
+/// A node line whose Markdown string ("` … `") is left open takes the
+/// following lines up to the one that closes it (at most 20 more), keeping
+/// its own line number. A string that never closes there (or one in a
+/// `%%` comment) joins nothing: the lines stay as written.
+fn join_markdown(lines: &[(usize, &str)]) -> Vec<(usize, String)> {
+    let open = |t: &str| t.matches("\"`").count() > t.matches("`\"").count();
+    let mut out: Vec<(usize, String)> = Vec::new();
+    let mut k = 0;
+    while k < lines.len() {
+        let (no, line) = lines[k];
+        k += 1;
+        let mut text = line.to_owned();
+        if open(line) && !line.trim_start().starts_with("%%") {
+            let mut joined = text.clone();
+            for (j, &(_, next)) in lines.iter().enumerate().skip(k).take(20) {
+                joined.push('\n');
+                joined.push_str(next.trim());
+                if !open(&joined) {
+                    text = joined;
+                    k = j + 1;
+                    break;
+                }
+            }
+        }
+        out.push((no, text));
+    }
+    out
+}
+
 pub(crate) fn parse(lines: &[(usize, &str)]) -> Result<Mindmap, ParseError> {
     let mut m = Mindmap {
         nodes: Vec::new(),
@@ -73,7 +102,8 @@ pub(crate) fn parse(lines: &[(usize, &str)]) -> Result<Mindmap, ParseError> {
     };
     let mut stack: Vec<(usize, usize)> = Vec::new();
     let mut defs: std::collections::HashMap<String, super::Colors> = Default::default();
-    for &(no, line) in lines {
+    let lines = join_markdown(lines);
+    for (no, line) in lines.iter().map(|(n, l)| (*n, l.as_str())) {
         if line.trim().is_empty() || line.trim().starts_with("%%") {
             continue;
         }

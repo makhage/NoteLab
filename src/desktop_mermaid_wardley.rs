@@ -38,6 +38,9 @@ pub(crate) struct WComponent {
     pub sourcing: Option<Sourcing>,
     /// A pipeline's member: drawn inside its parent's pipeline.
     pub in_pipeline: bool,
+    /// How many pipeline boxes down it is drawn: 0 on its own row, 1 in
+    /// its parent's box, 2 in the box of a member's own pipeline, …
+    pub nest: u16,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LinkKind {
@@ -288,6 +291,7 @@ pub(crate) fn parse(lines: &[(usize, &str)]) -> Result<Wardley, ParseError> {
                     inertia: false,
                     sourcing: None,
                     in_pipeline: true,
+                    nest: 1,
                 });
                 members.push(w.components.len() - 1);
             }
@@ -365,6 +369,7 @@ pub(crate) fn parse(lines: &[(usize, &str)]) -> Result<Wardley, ParseError> {
                     inertia: false,
                     sourcing: None,
                     in_pipeline: false,
+                    nest: 0,
                 };
                 loop {
                     let a = after.trim_start();
@@ -559,8 +564,11 @@ pub(crate) fn parse(lines: &[(usize, &str)]) -> Result<Wardley, ParseError> {
     for (no, name, members) in pipelines {
         let parent = find(&name, no, &w)?;
         let vis = w.components[parent].vis;
+        // A member's own pipeline hangs one box lower again.
+        let nest = w.components[parent].nest.saturating_add(1);
         for &m in &members {
             w.components[m].vis = vis;
+            w.components[m].nest = nest;
         }
         w.pipelines.push((parent, members));
     }
@@ -857,7 +865,10 @@ pub(crate) fn layout(w: &Wardley, measure: &dyn Fn(&str) -> Vec2) -> Placed {
     placed.texts.push(
         kit::right_bold("Evolution", width + 6.0, key_y, title_size, measure).color(Tone::Muted),
     );
-    let pos = |c: &WComponent| at(c.vis, c.evo);
+    // A pipeline member is drawn in its parent's pipeline box (the box
+    // spans 11 to 31 below the parent, its centre 21 below), and a member's
+    // own pipeline one box lower, so links and arrows meet it there.
+    let pos = |c: &WComponent| at(c.vis, c.evo) + Vec2::new(0.0, 21.0 * f32::from(c.nest));
     let anchor_rect = |c: &WComponent| {
         let text = kit::elide(&c.name, 180.0, 1.0, &bold);
         let s = kit::measured_bold(&text, 1.0, measure);
@@ -976,7 +987,8 @@ pub(crate) fn layout(w: &Wardley, measure: &dyn Fn(&str) -> Vec2) -> Placed {
     for &(c, to) in &w.evolves {
         let comp = &w.components[c];
         let a = pos(comp);
-        let b = at(comp.vis, to);
+        // The ghost sits on the same row as the component's mark.
+        let b = pos2(to * width, a.y);
         if (b - a).length() < 2.0 * radius {
             continue;
         }
