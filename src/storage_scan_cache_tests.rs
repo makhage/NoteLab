@@ -490,3 +490,22 @@ fn a_seeded_cache_keeps_a_matching_snapshot_and_rebuilds_a_stale_one() {
     let fresh = check(&vault, &mut stale);
     assert!(!Arc::ptr_eq(&fresh, &held) && stale.last_refresh().rebuilt);
 }
+
+/// A note read from disk does not keep the room a growing buffer would leave.
+#[test]
+fn a_note_is_read_into_a_buffer_of_its_own_size() {
+    let dir = tempfile::tempdir().unwrap();
+    for len in [0usize, 1, 31, 32, 33, 4096, 5000, 70_000] {
+        let path = dir.path().join("n.md");
+        fs::write(&path, "é".repeat(len / 2) + &"x".repeat(len % 2)).unwrap();
+        let text = read_note(&path).unwrap();
+        assert_eq!(text.len(), len);
+        assert_eq!(text.capacity(), len, "{len} bytes");
+    }
+    // The size limit still holds for a file larger than it.
+    let path = dir.path().join("big.md");
+    fs::write(&path, "x".repeat(MAX_NOTE_BYTES + 1)).unwrap();
+    assert!(read_note(&path).is_err());
+    fs::write(&path, "x".repeat(MAX_NOTE_BYTES)).unwrap();
+    assert_eq!(read_note(&path).unwrap().len(), MAX_NOTE_BYTES);
+}

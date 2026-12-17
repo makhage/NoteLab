@@ -260,9 +260,14 @@ fn an_idle_window_sleeps_until_the_next_check() {
 #[test]
 fn translucency_costs_nothing_per_frame_and_never_forces_repaints() {
     let mut s = Shell::eight(SIZE, 1.0);
+    // Wall-clock timers (the idle check for outside changes, whose worker asks
+    // for a repaint when it finishes) must not fire between these frames.
+    s.app.frozen_now = Some(std::time::Instant::now());
     s.app.appshell.opened_glass = true;
     s.app.workbench.app.translucent_window = true;
-    s.settle();
+    // Let the opening work (scan, layout) finish: a worker that completes
+    // between frames asks for a repaint, which is not what this test measures.
+    s.wait_idle();
     let runs = appshell::ALPHA_RUNS.with(|r| r.get());
     for _ in 0..30 {
         s.frame(vec![]);

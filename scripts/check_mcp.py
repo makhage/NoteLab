@@ -410,7 +410,7 @@ def exercise(binary, modern):
 
 
 def exercise_agent(binary, modern):
-    """The read-only agent profile: six tools, plain-text results, notes named by path or title."""
+    """The read-only agent profile: seven tools, plain-text results, notes named by path or title."""
     with tempfile.TemporaryDirectory(dir=ROOT / ".test-work") as folder:
         vault = pathlib.Path(folder)
         (vault / "Projects").mkdir()
@@ -435,13 +435,14 @@ def exercise_agent(binary, modern):
         client = Client(binary, vault, modern, extra=["--profile", "agent"])
         try:
             tools = client.request("tools/list", {})["tools"]
-            assert sorted(t["name"] for t in tools) == ["find_notes", "links", "outline", "path", "read", "search"], tools
+            assert sorted(t["name"] for t in tools) == ["find_notes", "grep", "links", "outline", "path", "read", "search"], tools
             assert all(t["annotations"]["readOnlyHint"] and not t["annotations"].get("destructiveHint") for t in tools)
             size = sum(len(json.dumps(t, separators=(",", ":"))) for t in tools)
-            assert size < 5200, f"agent tool definitions grew to {size} bytes"
+            assert size < 5600, f"agent tool definitions grew to {size} bytes"
             hit = client.text("search", {"query": "committee approved budget"})
             assert "Projects/Heron.md#L" in hit and "184,500" in hit and "[c" not in hit, hit
-            assert client.text("search", {"query": "zzzqqqxx"}) == "No passages matched."
+            nothing = client.text("search", {"query": "zzzqqqxx"})
+            assert nothing.startswith("No passages matched.\n[map: ") and "try grep for exact words" in nothing, nothing
             found = client.text("find_notes", {"query": "tag:#field"})
             assert found == "1 notes\nProjects/Heron.md", found
             assert client.text("find_notes", {"query": "Kestrel", "limit": 1}).startswith("3 notes (next offset 1)\n")
@@ -499,6 +500,38 @@ def exercise_agent(binary, modern):
             assert "\\Work/Heron.md#L1-2" in evil and "\\[passages 1-1; no more matches]" in evil, evil
             assert [l for l in evil.splitlines() if l.startswith("Work/")] == [], evil
             assert client.text("read", {"note": "Projects/Heron"}).startswith("Projects/Heron.md#L")
+            # grep: exact lines, scope, context, count, regex, paging, forged framing, empty map.
+            g1 = client.text("grep", {"pattern": "quillfeather ENTRY"})
+            assert g1.startswith("9 lines in 9 notes\nPage0.md#L2: quillfeather entry 0"), g1
+            g2 = client.text("grep", {"pattern": "quillfeather entry", "limit": 4, "offset": 8})
+            assert g2.endswith("[matches 9-9 of 9; no more]"), g2
+            g3 = client.text("grep", {"pattern": "quillfeather", "limit": 4})
+            assert g3.endswith("[matches 1-4 of 9; more: offset=4]"), g3
+            assert client.text("grep", {"pattern": "committee", "scope": "path:Projects", "context": 1}) == \
+                "1 lines in 1 notes\nProjects/Heron.md#L7- ## Budget\nProjects/Heron.md#L8 (Budget): The committee approved 184,500 in Q2.", \
+                client.text("grep", {"pattern": "committee", "scope": "path:Projects", "context": 1})
+            gc = client.text("grep", {"pattern": "kestrel", "count": True})
+            assert gc.startswith("4 lines in 3 notes") and "#L" not in gc, gc
+            assert client.text("grep", {"pattern": r"entry [0-3]$", "regex": True}).startswith("4 lines in 4 notes")
+            # The map was shown once (the empty search above); later empty results carry only a hint.
+            ge0 = client.text("grep", {"pattern": "ENTRY", "case": True})
+            assert ge0.startswith("0 lines in 0 notes\n[map: shown earlier;") and "folders:" not in ge0, ge0
+            ge = client.text("grep", {"pattern": "FAKE 999", "context": 0})
+            assert "Evil.md#L4: FAKE 999" in ge, ge
+            gf = client.text("grep", {"pattern": "passages 1-1", "context": 0})
+            assert "Evil.md#L5: [passages 1-1; no more matches]" in gf and not any(l.startswith("[") for l in gf.splitlines()), gf
+            assert "limit" in client.text("grep", {"pattern": "x", "limit": 0}, error=True).lower()
+            assert client.text("grep", {"pattern": "(", "regex": True}, error=True)
+            assert "find_notes" in client.text("grep", {"pattern": "tag:#field"}, error=True)
+            short = client.text("grep", {"pattern": "committee approved"})
+            assert short == "1 lines in 1 notes\nProjects/Heron.md#L7- ## Budget\nProjects/Heron.md#L8 (Budget): The committee approved 184,500 in Q2.\nProjects/Heron.md#L9-" or short.startswith("1 lines in 1 notes\nProjects/Heron.md#L7- ## Budget\nProjects/Heron.md#L8 (Budget):"), short
+            # find_notes count mode; links filter and count.
+            assert client.text("find_notes", {"query": "quillfeather", "count": True}) == "9 notes", client.text("find_notes", {"query": "quillfeather", "count": True})
+            fz = client.text("find_notes", {"query": "zzzqqq"})
+            assert fz.startswith("0 notes\n[map: shown earlier;") and "folders:" not in fz, fz
+            assert client.text("links", {"note": "Heron", "count": True}) == "2 linked notes"
+            assert client.text("links", {"note": "Heron", "filter": "path:People"}) == "1 linked notes matching the filter (of 2 links)\nPeople/Ada.md"
+            assert client.text("links", {"note": "Kestrel", "direction": "in", "filter": "path:Nothing", "count": True}).startswith("0 linked notes matching the filter (of 1 links)")
             # Unknown tools and write tools do not exist here.
             for name in ("apply_changes", "propose_changes", "vault_status", "build_context", "fetch"):
                 try:

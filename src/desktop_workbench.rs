@@ -472,6 +472,27 @@ impl NoteLabApp {
             || super::palette::is_open(ctx)
     }
 
+    /// The notebook is shown but its saved session is not restored yet (the
+    /// restore waits for a free frame when a worker or another program holds
+    /// the notebook).
+    pub(super) fn session_pending(&self) -> bool {
+        match (&self.vault, &self.snapshot) {
+            (Some(v), Some(_)) => {
+                self.workbench.notebook.as_ref()
+                    != Some(&(v.root().to_path_buf(), self.notebook_epoch))
+            }
+            _ => false,
+        }
+    }
+
+    /// Test helper: mark this notebook's session as restored.
+    #[cfg(test)]
+    pub(super) fn mark_session_restored(&mut self) {
+        if let Some(v) = &self.vault {
+            self.workbench.notebook = Some((v.root().to_path_buf(), self.notebook_epoch));
+        }
+    }
+
     /// Before the panels draw: restore the session once per notebook, keep
     /// the live tab in step, and take the tab and pane keys.
     pub(super) fn workbench_keys(&mut self, ctx: &egui::Context) {

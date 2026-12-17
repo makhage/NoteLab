@@ -1680,7 +1680,7 @@ impl NoteLabApp {
                             });
                             ui.available_width() > width + 12.0
                         };
-                        let place = if self.refresh_inflight.is_some() && self.busy.is_none() {
+                        let place = if self.checking() && self.busy.is_none() {
                             "Checking files…"
                         } else {
                             "Local Markdown"

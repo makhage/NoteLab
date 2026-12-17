@@ -1233,9 +1233,16 @@ pub(crate) fn validate_note_path(relative: &str) -> Result<()> {
     Ok(())
 }
 fn read_note(path: &Path) -> Result<String> {
-    let mut text = String::new();
-    File::open(path)?
-        .take(MAX_NOTE_BYTES as u64 + 1)
+    let file = File::open(path)?;
+    // Sized from the file, so the text is not kept in a buffer that grew by
+    // doubling (up to twice its length) while it was read. A file that grew
+    // in the meantime still reads in full, up to the limit.
+    let hint = file
+        .metadata()
+        .map_or(0, |m| usize::try_from(m.len()).unwrap_or(0))
+        .min(MAX_NOTE_BYTES);
+    let mut text = String::with_capacity(hint);
+    file.take(MAX_NOTE_BYTES as u64 + 1)
         .read_to_string(&mut text)?;
     if text.len() > MAX_NOTE_BYTES {
         return Err(Error::Invalid(format!(

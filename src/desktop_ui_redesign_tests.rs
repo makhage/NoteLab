@@ -443,7 +443,27 @@ impl Shell {
     /// `NOTE_LAB_SHOTS_CPU` is set.
     /// Click the centre of the accessible control with this name.
     pub fn click(&mut self, name: &str) {
-        let at = self.node(name).center();
+        // `node` reads the previous frame. A control that has just appeared
+        // (a dialog sizing itself around a freshly loaded list) can still move
+        // for a frame or two, so wait until its bounds hold still; otherwise
+        // the click lands beside it and is lost without any message.
+        let mut seen = self.node(name);
+        let mut steady = 0;
+        for _ in 0..30 {
+            self.frame(vec![]);
+            let now = self.node(name);
+            steady = if now == seen { steady + 1 } else { 0 };
+            seen = now;
+            if steady >= 3 {
+                break;
+            }
+        }
+        assert!(
+            steady >= 3,
+            "control {name:?} never held still for 3 frames within 30 frames (last bounds {seen:?}); \
+             clicking where it happened to be would be unreliable"
+        );
+        let at = seen.center();
         self.frame(vec![egui::Event::PointerMoved(at)]);
         for pressed in [true, false] {
             self.frame(vec![egui::Event::PointerButton {

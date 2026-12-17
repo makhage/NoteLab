@@ -262,6 +262,24 @@ impl Store {
 }
 
 impl NoteLabApp {
+    /// The notebook's settings are not loaded yet (the load waits for a free
+    /// frame when a worker or another program holds the notebook).
+    pub(super) fn settings_pending(&self) -> bool {
+        self.vault.as_ref().is_some_and(|v| {
+            !self
+                .notebook_settings
+                .loaded_for(v.root(), self.notebook_epoch)
+        })
+    }
+
+    /// Test helper: mark this notebook's settings as loaded.
+    #[cfg(test)]
+    pub(super) fn mark_settings_loaded(&mut self) {
+        if let Some(v) = &self.vault {
+            self.notebook_settings.key = Some((v.root().to_path_buf(), self.notebook_epoch));
+        }
+    }
+
     /// Each frame, before keys and drawing: load the notebook's settings when
     /// it opens, set this frame's accent and type, and write changes.
     pub(super) fn update_settings(&mut self, ctx: &egui::Context) {

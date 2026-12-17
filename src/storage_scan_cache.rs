@@ -21,7 +21,7 @@
 //! coarse, and the clock must not step back more than [`MARGIN_NS`].
 //! Elsewhere than Unix no stamp is trusted, so every note is read each time.
 use super::*;
-use crate::parallel::map as in_parallel;
+use crate::parallel::{map as in_parallel, map_owned};
 use std::{
     collections::HashMap,
     ffi::OsString,
@@ -315,7 +315,6 @@ impl Vault {
         if total.is_none_or(|t| t > MAX_VAULT_BYTES) {
             return Err(too_many_bytes());
         }
-
         // The identity ledger, checked the same way.
         let ledger_path = self.safe_path(".note-lab/identities.json")?;
         let ledger_stamp = match fs::symlink_metadata(&ledger_path) {
@@ -476,11 +475,15 @@ impl Vault {
             pending.push((i, text));
         }
         stats.notes_parsed = pending.len();
-        let parsed = in_parallel(&pending, |(i, text)| {
-            Note::from_text(ids[*i].clone(), known[*i].path.clone(), text.clone())
+        // Each text moves into its note; nothing is copied for the parse.
+        let parsed = map_owned(pending, |(i, text)| {
+            (
+                i,
+                Note::from_text(ids[i].clone(), known[i].path.clone(), text),
+            )
         });
-        for ((i, _), note) in pending.iter().zip(parsed) {
-            notes[*i] = Some(note);
+        for (i, note) in parsed {
+            notes[i] = Some(note);
         }
         Ok(Snapshot::with_files(
             notes.into_iter().map(|n| n.expect("every note")).collect(),

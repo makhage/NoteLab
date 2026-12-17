@@ -327,6 +327,34 @@ enum RefreshResult {
     Completed(crate::Result<Option<Arc<Snapshot>>>),
     Superseded,
 }
+/// Reports a refresh worker's end to the window exactly once. If the worker
+/// unwinds (a panic in the scan) before reporting, dropping this reports a
+/// failed check, so the window stops waiting and checks again at the slow pace.
+struct RefreshReport {
+    tx: mpsc::Sender<AppEvent>,
+    ctx: egui::Context,
+    generation: u64,
+    sent: bool,
+}
+impl RefreshReport {
+    fn send(&mut self, result: RefreshResult) {
+        self.sent = true;
+        let _ = self.tx.send(AppEvent::Refreshed {
+            generation: self.generation,
+            result,
+        });
+        self.ctx.request_repaint();
+    }
+}
+impl Drop for RefreshReport {
+    fn drop(&mut self) {
+        if !self.sent {
+            self.send(RefreshResult::Completed(Err(crate::Error::Invalid(
+                "the check for outside changes stopped unexpectedly".into(),
+            ))));
+        }
+    }
+}
 /// A notebook is checked for outside changes this long after the last check,
 /// while the app is otherwise idle.
 const REFRESH_AFTER: Duration = Duration::from_secs(3);
@@ -336,6 +364,10 @@ const FULL_REFRESH_EVERY: u64 = 20;
 /// The quick wake-up while something is under way; idle windows sleep until
 /// the next check instead of redrawing four times a second.
 const BUSY_TICK: Duration = Duration::from_millis(250);
+/// How often a quiet watcher looks at whether it has been replaced.
+const WATCH_SLICE: Duration = Duration::from_secs(1);
+/// The longest a window with a quiet watcher sleeps between frames.
+const QUIET_WAKE: Duration = Duration::from_secs(600);
 /// With no input for [`ACTIVE_FOR`], the window wakes for a check this often;
 /// any input still starts a check once [`REFRESH_AFTER`] has passed.
 const IDLE_REFRESH_AFTER: Duration = Duration::from_secs(15);
@@ -361,6 +393,17 @@ pub struct NoteLabApp {
     busy: Option<String>,
     /// Only foreground operations own busy. Refresh never disables editing controls.
     refresh_inflight: Option<u64>,
+    /// The in-flight check is a quiet watcher: it repeats the check itself
+    /// while the window is idle, so no frame is drawn for a check that finds
+    /// nothing.
+    refresh_watching: bool,
+    /// The last check ended in an error.
+    refresh_failed: bool,
+    /// How long a quiet watcher waits between checks.
+    watch_every: Duration,
+    /// Tests: make the next refresh worker panic inside its check.
+    #[cfg(test)]
+    panic_in_check: bool,
     worker_generation: Arc<AtomicU64>,
     /// Serializes this app's workers without blocking the render thread. External
     /// processes remain coordinated by the storage layer's advisory vault lock.
@@ -477,6 +520,11 @@ impl NoteLabApp {
             rx,
             busy: None,
             refresh_inflight: None,
+            refresh_watching: false,
+            refresh_failed: false,
+            watch_every: IDLE_REFRESH_AFTER,
+            #[cfg(test)]
+            panic_in_check: false,
             worker_generation: Arc::new(AtomicU64::new(0)),
             io_gate: Arc::new(Mutex::new(())),
             mode: Mode::Read,
@@ -692,41 +740,98 @@ impl NoteLabApp {
             save_buffer(&v, &session, &buffer, recovered)
         });
     }
+    /// Nothing is happening in this window: no job, unsaved or saving
+    /// writing, or file work, and no input for [`ACTIVE_FOR`].
+    fn quiet(&self) -> bool {
+        !self.working() && self.idle_since(self.last_input) >= ACTIVE_FOR
+    }
+    /// Something is under way that needs the quick wake-up.
+    fn working(&self) -> bool {
+        self.busy.is_some()
+            || self.leave_after_saves.is_some()
+            || self.buffers.values().any(EditBuffer::dirty)
+            || self.shell.files.pending()
+    }
+    /// A check for outside changes is running (not the quiet watcher).
+    fn checking(&self) -> bool {
+        self.refresh_inflight.is_some() && !self.refresh_watching
+    }
     fn refresh(&mut self, ctx: &egui::Context) {
-        if self.busy.is_some() || self.refresh_inflight.is_some() || self.allow_close {
+        if self.busy.is_some() || self.allow_close {
             return;
+        }
+        if self.refresh_inflight.is_some() {
+            // A quiet watcher keeps checking by itself; once the window is in
+            // use again it yields to the ordinary check below.
+            if !self.refresh_watching || self.quiet() {
+                return;
+            }
+            self.worker_generation.fetch_add(1, Ordering::SeqCst);
+            self.refresh_inflight = None;
+            self.refresh_watching = false;
         }
         if let Some(v) = self.vault.clone() {
             let previous = self.snapshot.clone();
+            // Only a window nobody is using hands the checks to a watcher.
+            let watch = previous.is_some() && self.quiet();
             let generations = self.worker_generation.clone();
             let generation = generations.fetch_add(1, Ordering::SeqCst) + 1;
             self.refresh_inflight = Some(generation);
+            self.refresh_watching = watch;
             self.refreshes += 1;
-            let full = self.refreshes % FULL_REFRESH_EVERY == 0;
+            let checks = self.refreshes;
+            let every = self.watch_every;
             let scan = self.scan_cache.clone();
             let gate = self.io_gate.clone();
             let tx = self.tx.clone();
             let ctx = ctx.clone();
+            #[cfg(test)]
+            let panic_in_check = self.panic_in_check;
             std::thread::spawn(move || {
-                let result = {
+                // If the check panics, still tell the window: otherwise the
+                // check would stay "running" for good and none would follow.
+                let mut report = RefreshReport {
+                    tx,
+                    ctx,
+                    generation,
+                    sent: false,
+                };
+                let check = |checks: u64| {
                     let _guard = gate.lock().unwrap_or_else(|e| e.into_inner());
+                    #[cfg(test)]
+                    if panic_in_check {
+                        panic!("injected refresh panic");
+                    }
                     if generations.load(Ordering::SeqCst) != generation {
-                        RefreshResult::Superseded
+                        return RefreshResult::Superseded;
+                    }
+                    let result = match &previous {
+                        Some(s) => refresh_against(&v, &scan, s, checks % FULL_REFRESH_EVERY == 0),
+                        None => v.snapshot().map(|s| Some(Arc::new(s))),
+                    };
+                    if generations.load(Ordering::SeqCst) == generation {
+                        RefreshResult::Completed(result)
                     } else {
-                        let result = match previous {
-                            Some(s) => refresh_against(&v, &scan, &s, full),
-                            None => v.snapshot().map(|s| Some(Arc::new(s))),
-                        };
-                        if generations.load(Ordering::SeqCst) == generation {
-                            RefreshResult::Completed(result)
-                        } else {
-                            // Drop a superseded large snapshot on the worker too.
-                            RefreshResult::Superseded
-                        }
+                        // Drop a superseded large snapshot on the worker too.
+                        RefreshResult::Superseded
                     }
                 };
-                let _ = tx.send(AppEvent::Refreshed { generation, result });
-                ctx.request_repaint();
+                let mut checks = checks;
+                let mut result = check(checks);
+                // Nothing changed and nobody is looking: wait and check again
+                // here. The window is only woken for a change, an error, or
+                // when something else takes over (a newer generation).
+                while watch && matches!(result, RefreshResult::Completed(Ok(None))) {
+                    let mut waited = Duration::ZERO;
+                    let slice = WATCH_SLICE.min(every);
+                    while waited < every && generations.load(Ordering::SeqCst) == generation {
+                        std::thread::sleep(slice);
+                        waited += slice;
+                    }
+                    checks += 1;
+                    result = check(checks);
+                }
+                report.send(result);
             });
         }
     }
@@ -784,6 +889,7 @@ impl NoteLabApp {
                     continue;
                 }
                 self.refresh_inflight = None;
+                self.refresh_watching = false;
                 // The UI must recheck: a foreground request can begin after the
                 // worker's final generation check but before this event is read.
                 if self.worker_generation.load(Ordering::SeqCst) != generation
@@ -793,6 +899,7 @@ impl NoteLabApp {
                     continue;
                 }
                 self.last_refresh = Instant::now();
+                self.refresh_failed = matches!(result, RefreshResult::Completed(Err(_)));
                 match result {
                     RefreshResult::Completed(Ok(Some(s))) => self.apply_shared_snapshot(s),
                     RefreshResult::Completed(Ok(None)) | RefreshResult::Superseded => {}
@@ -1406,18 +1513,33 @@ impl NoteLabApp {
     /// left until the next idle check for outside changes, so an idle window
     /// does not redraw four times a second.
     fn idle_wake(&self) -> Duration {
-        let pending = self.busy.is_some()
-            || self.refresh_inflight.is_some()
-            || self.leave_after_saves.is_some()
-            || self.buffers.values().any(EditBuffer::dirty)
-            || self.shell.files.pending();
+        let pending = self.working() || self.checking();
         if pending || self.idle_since(self.last_input) < ACTIVE_FOR {
             return BUSY_TICK;
         }
         if self.vault.is_none() {
             return REFRESH_AFTER;
         }
-        IDLE_REFRESH_AFTER
+        if self.settings_pending() || self.session_pending() {
+            // Loading the notebook's settings and session retries on the next
+            // frame when something holds the notebook; that frame must come.
+            return BUSY_TICK;
+        }
+        if self.refresh_watching {
+            // The watcher checks on its own thread and wakes the window for a
+            // change; drawing a frame just to look would cost graphics memory.
+            return QUIET_WAKE;
+        }
+        // Until the watcher starts, wake for the check that is due (the quick
+        // wake-up while input has just ended keeps the window drawing, so the
+        // start needs no frame of its own). After an error, check as slowly as
+        // before.
+        let every = if self.refresh_failed || self.snapshot.is_none() {
+            IDLE_REFRESH_AFTER
+        } else {
+            REFRESH_AFTER
+        };
+        every
             .saturating_sub(self.idle_since(self.last_refresh))
             .clamp(BUSY_TICK, IDLE_REFRESH_AFTER)
     }
@@ -1876,6 +1998,277 @@ mod tests {
             .text
             .clone();
         assert_eq!(b, "# B\n\nAgain.\n");
+    }
+
+    /// An app nobody has touched for longer than [`ACTIVE_FOR`].
+    fn quiet_notebook() -> (tempfile::TempDir, NoteLabApp, egui::Context) {
+        let (dir, mut app, ctx) = notebook();
+        app.last_input = Instant::now() - ACTIVE_FOR - Duration::from_secs(1);
+        app.watch_every = Duration::from_millis(40);
+        // A started window: settings and session are loaded.
+        app.mark_settings_loaded();
+        app.mark_session_restored();
+        (dir, app, ctx)
+    }
+    fn text_of(app: &NoteLabApp, path: &str) -> String {
+        let s = app.snapshot.as_ref().unwrap();
+        s.notes
+            .iter()
+            .find(|n| n.path == path)
+            .unwrap()
+            .text
+            .to_string()
+    }
+
+    #[test]
+    fn a_quiet_window_is_watched_without_frames_and_woken_only_for_a_change() {
+        let (dir, mut app, ctx) = quiet_notebook();
+        assert!(app.quiet());
+        app.refresh(&ctx);
+        assert!(app.refresh_watching && app.refresh_inflight.is_some());
+        assert!(!app.checking(), "the watcher is not a visible check");
+        assert_eq!(
+            app.idle_wake(),
+            QUIET_WAKE,
+            "no timed frames while watching"
+        );
+        // Many checks of an unchanged notebook send the window nothing.
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(app.rx.try_recv().is_err());
+        assert!(app.refresh_watching);
+        // An outside edit is still found, by the watcher's own next check.
+        fs::write(dir.path().join("A.md"), "# A\n\nEdited while idle.\n").unwrap();
+        let event = app.rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(matches!(
+            event,
+            AppEvent::Refreshed {
+                result: RefreshResult::Completed(Ok(Some(_))),
+                ..
+            }
+        ));
+        app.tx.send(event).unwrap();
+        app.poll(&ctx);
+        assert!(!app.refresh_watching && app.refresh_inflight.is_none());
+        assert_eq!(text_of(&app, "A.md"), "# A\n\nEdited while idle.\n");
+    }
+
+    #[test]
+    fn a_window_whose_settings_or_session_load_is_pending_keeps_a_timed_frame() {
+        // Not started: nothing loaded yet. The window is quiet and watched,
+        // but the load retries on a later frame, so that frame must be timed.
+        let (_dir, mut app, ctx) = notebook();
+        app.last_input = Instant::now() - ACTIVE_FOR - Duration::from_secs(1);
+        app.watch_every = Duration::from_millis(40);
+        assert!(app.quiet());
+        app.refresh(&ctx);
+        assert!(app.refresh_watching);
+        assert!(app.settings_pending() && app.session_pending());
+        assert_eq!(app.idle_wake(), BUSY_TICK, "nothing loaded yet");
+        // Another worker holds the notebook: the load is refused, the retry stays due.
+        let gate = app.io_gate.clone();
+        {
+            let _held = gate.lock().unwrap();
+            app.update_settings(&ctx);
+            assert!(app.settings_pending(), "the load must wait for the gate");
+            assert_eq!(app.idle_wake(), BUSY_TICK, "retry frame still due");
+        }
+        // The next frame loads the settings; the session restore is still due.
+        app.update_settings(&ctx);
+        assert!(!app.settings_pending());
+        assert!(app.session_pending());
+        assert_eq!(app.idle_wake(), BUSY_TICK, "session not restored yet");
+        {
+            let _held = gate.lock().unwrap();
+            app.workbench_keys(&ctx);
+            assert!(app.session_pending(), "the restore must wait for the gate");
+            assert_eq!(app.idle_wake(), BUSY_TICK);
+        }
+        app.workbench_keys(&ctx);
+        assert!(!app.session_pending());
+        // Everything loaded: only now may the watcher's long wake apply.
+        assert_eq!(app.idle_wake(), QUIET_WAKE);
+    }
+
+    #[test]
+    fn a_watcher_found_error_reaches_the_window_and_slows_the_next_check() {
+        let (dir, mut app, ctx) = quiet_notebook();
+        app.refresh(&ctx);
+        assert!(app.refresh_watching);
+        // Appear whole in one step: a 2 MiB write seen half done (a smaller,
+        // valid note) would make the watcher report a change, not the error.
+        let staged = dir.path().join("Big.staged");
+        fs::write(&staged, "x".repeat(2 * 1024 * 1024 + 1)).unwrap();
+        fs::rename(&staged, dir.path().join("Big.md")).unwrap();
+        // A check can also report an unrelated change first (this fixture's own
+        // snapshot differs from a fresh scan in stamps/identity metadata, or A.md was
+        // just written); that ends the watcher, so deliver it and watch again. Big.md
+        // is whole by now, so the next check must report the error.
+        let mut kinds = Vec::new();
+        loop {
+            let event = app.rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            let is_error = matches!(
+                event,
+                AppEvent::Refreshed {
+                    result: RefreshResult::Completed(Err(_)),
+                    ..
+                }
+            );
+            kinds.push(if is_error { "error" } else { "other" });
+            assert!(kinds.len() <= 4, "no error after {kinds:?}");
+            app.tx.send(event).unwrap();
+            app.poll(&ctx);
+            if is_error {
+                break;
+            }
+            app.last_input = Instant::now() - ACTIVE_FOR - Duration::from_secs(1);
+            app.refresh(&ctx);
+            assert!(app.refresh_watching);
+        }
+        assert!(
+            app.notice
+                .as_deref()
+                .is_some_and(|n| n.contains("Could not refresh")),
+            "{kinds:?}, notice {:?}",
+            app.notice
+        );
+        assert!(app.refresh_failed && !app.refresh_watching);
+        assert!(
+            app.idle_wake() > REFRESH_AFTER,
+            "an error is retried at the slow pace"
+        );
+    }
+
+    #[test]
+    fn a_panicking_check_still_reports_and_lets_checks_resume() {
+        for quiet in [true, false] {
+            let (_dir, mut app, ctx) = quiet_notebook();
+            if !quiet {
+                app.last_input = Instant::now();
+            }
+            app.panic_in_check = true;
+            app.refresh(&ctx);
+            assert!(app.refresh_inflight.is_some());
+            assert_eq!(app.refresh_watching, quiet);
+            // The worker panics inside its check; the window is still told.
+            let event = app.rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert!(matches!(
+                event,
+                AppEvent::Refreshed {
+                    result: RefreshResult::Completed(Err(_)),
+                    ..
+                }
+            ));
+            deliver(&mut app, &ctx, event);
+            assert!(app.refresh_inflight.is_none() && !app.refresh_watching);
+            assert!(app.refresh_failed, "checks continue at the slow pace");
+            assert!(app
+                .notice
+                .as_deref()
+                .is_some_and(|n| n.contains("Could not refresh")));
+            // And a new check can start and complete normally.
+            app.panic_in_check = false;
+            app.last_input = Instant::now() - ACTIVE_FOR - Duration::from_secs(1);
+            app.refresh(&ctx);
+            assert!(app.refresh_inflight.is_some());
+            app.worker_generation.fetch_add(1, Ordering::SeqCst);
+            let event = app.rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            deliver(&mut app, &ctx, event);
+            assert!(app.refresh_inflight.is_none());
+        }
+    }
+
+    #[test]
+    fn input_hands_a_watcher_back_to_an_ordinary_check() {
+        let (_dir, mut app, ctx) = quiet_notebook();
+        app.refresh(&ctx);
+        let watcher = app.refresh_inflight;
+        assert!(app.refresh_watching);
+        // Still quiet: the watcher stays.
+        app.refresh(&ctx);
+        assert_eq!(app.refresh_inflight, watcher);
+        // Someone is back: an ordinary, visible check replaces it.
+        app.last_input = Instant::now();
+        app.refresh(&ctx);
+        assert!(!app.refresh_watching && app.checking());
+        assert_ne!(app.refresh_inflight, watcher);
+        // The old watcher's last word is "superseded". It can arrive before or
+        // after the ordinary check finishes (later on a busy machine) and must
+        // change nothing when it does.
+        let old = watcher.unwrap();
+        let is_old_watchers_end = |event: &AppEvent| match event {
+            AppEvent::Refreshed { generation, result } if *generation == old => {
+                assert!(matches!(result, RefreshResult::Superseded));
+                true
+            }
+            _ => false,
+        };
+        // `poll` empties its whole queue, so an event landing between this test's
+        // read and the `poll` call would be handled unseen. Read the workers' queue
+        // here and pass each event on, so `poll` only sees events already checked.
+        let (pass_on, passed) = mpsc::channel();
+        let from_workers = std::mem::replace(&mut app.rx, passed);
+        let mut old_ended = false;
+        while app.refresh_inflight.is_some() {
+            let event = from_workers.recv_timeout(Duration::from_secs(10)).unwrap();
+            old_ended |= is_old_watchers_end(&event);
+            pass_on.send(event).unwrap();
+            app.poll(&ctx);
+        }
+        if !old_ended {
+            let event = from_workers.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert!(
+                is_old_watchers_end(&event),
+                "only the old watcher's last event may follow"
+            );
+            pass_on.send(event).unwrap();
+            app.poll(&ctx);
+        }
+        assert!(app.refresh_inflight.is_none() && !app.refresh_watching);
+        // The old watcher has ended; nothing more arrives.
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(from_workers.try_recv().is_err());
+        assert!(!app.refresh_watching);
+    }
+
+    #[test]
+    fn no_watcher_starts_while_writing_is_unsaved_or_input_is_recent() {
+        let (_dir, mut app, ctx) = quiet_notebook();
+        let id = app.current.clone().unwrap();
+        app.buffers.get_mut(&id).unwrap().text.push_str("unsaved");
+        assert!(!app.quiet());
+        app.refresh(&ctx);
+        assert!(!app.refresh_watching && app.checking());
+        receive_worker(&mut app, &ctx);
+        assert!(app.refresh_inflight.is_none());
+        assert_eq!(app.idle_wake(), BUSY_TICK);
+        let (_dir, mut app, ctx) = quiet_notebook();
+        app.last_input = Instant::now();
+        app.refresh(&ctx);
+        assert!(!app.refresh_watching);
+        receive_worker(&mut app, &ctx);
+    }
+
+    #[test]
+    fn a_watcher_ends_quietly_when_another_job_takes_over() {
+        let (_dir, mut app, ctx) = quiet_notebook();
+        app.refresh(&ctx);
+        let watcher = app.refresh_inflight.unwrap();
+        // Any foreground job bumps the generation; the watcher must not
+        // report afterwards as if it were current.
+        app.worker_generation.fetch_add(1, Ordering::SeqCst);
+        let event = app.rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        match &event {
+            AppEvent::Refreshed { generation, result } => {
+                assert_eq!(*generation, watcher);
+                assert!(matches!(result, RefreshResult::Superseded));
+            }
+            _ => panic!("expected the watcher's last event"),
+        }
+        app.busy = Some("Saving".into());
+        app.tx.send(event).unwrap();
+        app.poll(&ctx);
+        assert!(app.refresh_inflight.is_none() && !app.refresh_watching);
+        assert!(app.snapshot.is_some());
     }
 
     #[test]
